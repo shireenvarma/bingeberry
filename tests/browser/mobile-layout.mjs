@@ -9,17 +9,116 @@ import { resolveRequestPath } from '../../scripts/serve-local.mjs';
 // A loopback-only test server seeds the real UI and substitutes Auth/data writes.
 // The production application has no fixture mode and tests never contact Supabase.
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const fakeClient = `const createClient=()=>({auth:{getSession:async()=>({data:{session:{user:{id:'qa-user'}}}})},from:()=>{
- let patch={},id;const query={update:value=>{patch=value;return query;},eq:(key,value)=>{if(key==='id')id=value;return query;},select:async()=>({data:[{...mapTaskToRow(DB.tasks.find(task=>task.id===id)),...patch,updated_at:new Date().toISOString()}],error:null})};return query;
-}});`;
+const fakeClient = `const createClient=()=>{const ideas=new Map(),posts=new Map(),feedback=[];return {
+ auth:{getSession:async()=>({data:{session:{user:{id:'qa-user'}}}}),onAuthStateChange:()=>{}},
+ storage:{from:()=>({upload:async()=>({data:{}}),remove:async()=>({}),createSignedUrls:async paths=>({data:paths.map(path=>({path,signedUrl:window.location.origin+'/assets/bingeberry-mark.png'}))})})},
+ rpc:async(name,args)=>{
+  if(name==='save_content_idea_with_references'){
+   ideas.set(args.p_id,{id:args.p_id,client_id:args.p_client,title:args.p_title,note:args.p_note,reference_urls:args.p_reference_urls,created_by:'qa-user',revision:args.p_revision+1});return {data:null};
+  }
+  if(name==='save_studio_post'){
+   const old=posts.get(args.p_id);
+   posts.set(args.p_id,{...old,id:args.p_id,client_id:args.p_client,title:args.p_title,kind:args.p_kind,planned_on:args.p_date,caption:args.p_caption,
+    feed_order:old?.feed_order??0,
+    artwork:args.p_artwork,status:'draft',created_by:'qa-user',version:args.p_version+1,creative_revision:(old?.creative_revision||0)+1});return {};
+  }
+  if(name==='swap_studio_feed_posts'){
+   const item=posts.get(args.p_id),target=posts.get(args.p_target);
+   if(!item||!target||item.version!==args.p_version||target.version!==args.p_target_version)return {error:{message:'Fixture content changed'}};
+   const dates=[item.planned_on,target.planned_on];
+   for(const date of new Set(dates)){
+    [...posts.values()].filter(post=>post.client_id===args.p_client&&post.kind==='post'
+     &&post.planned_on===date&&!post.archived_at).sort((a,b)=>a.feed_order-b.feed_order||b.id.localeCompare(a.id))
+     .forEach((post,position)=>{post.feed_order=position+1;});
+   }
+   [item.feed_order,target.feed_order]=[target.feed_order,item.feed_order];
+   [item.planned_on,target.planned_on]=dates.reverse();
+   for(const post of [item,target]){
+    post.version++;
+    if(dates[0]!==dates[1]){post.status='draft';post.creative_revision++;}
+   }
+   return {};
+  }
+  if(name==='archive_studio_post'){
+   const item=posts.get(args.p_id);
+   if(!item||item.version!==args.p_version)return {error:{message:'Fixture content changed'}};
+   item.archived_at=new Date().toISOString();item.version++;return {};
+  }
+  if(name==='act_on_studio_post_internal'){
+   const item=posts.get(args.p_id);
+   if(!item||item.version!==args.p_version)return {error:{message:'Fixture content changed'}};
+   const next={submit_review:'in_review',approve_internal:'ready_to_send',request_changes:'changes_requested',
+    record_sent:'awaiting_client',record_approval:'approved',record_changes:'changes_requested',mark_posted:'posted'}[args.p_action];
+   const action={submit_review:'submitted_internal',approve_internal:'approved_internal',record_sent:'sent_to_client',
+    record_approval:'client_approval_recorded',record_changes:'client_changes_recorded',mark_posted:'marked_posted'}[args.p_action]||args.p_action;
+   if(next){item.status=next;item.version++;}
+   feedback.push({post_id:item.id,creative_revision:item.creative_revision,action,body:args.p_body,
+    from_client:false,created_by:'qa-user',created_at:new Date().toISOString()});return {};
+  }
+  if(name==='delete_content_idea'){ideas.delete(args.p_id);return {data:null};}
+  if(name==='remove_workspace_account')return {data:{id:args.p_user,removed_at:new Date().toISOString(),updated_at:new Date().toISOString()}};
+  return {error:{message:'Unexpected fixture RPC'}};
+ },
+ from:table=>{
+  let patch={},id,kind,first,last,postId,filterId,status;
+  const sort=[];
+  const rows=()=>[...(table==='studio_posts'?posts:table==='content_items'?ideas:new Map()).values()]
+   .filter(item=>!item.archived_at&&(id===undefined||item.client_id===id)&&(!filterId||item.id===filterId)&&(!kind||item.kind===kind)
+    &&(!first||item.planned_on>=first)&&(!last||item.planned_on<=last)&&(!status||item.status===status))
+   .sort((a,b)=>{
+    for(const [key,sign] of sort){const result=String(a[key]??'').localeCompare(String(b[key]??''));if(result)return result*sign;}
+    return 0;
+   });
+  const query={update:value=>{patch=value;return query;},eq:(key,value)=>{if(key==='client_id'||(key==='id'&&table!=='studio_posts'))id=value;
+   if(key==='kind')kind=value;if(key==='status')status=value;if(key==='id'&&table==='studio_posts')filterId=value;if(key==='post_id')postId=value;return query;},
+   select:()=>table==='tasks'?Promise.resolve({data:[{...mapTaskToRow(DB.tasks.find(task=>task.id===id)),...patch,updated_at:new Date().toISOString()}],error:null}):query,
+   gte:(_key,value)=>{first=value;return query;},lte:(_key,value)=>{last=value;return query;},
+   order:(key,options)=>{sort.push([key,options?.ascending===false?-1:1]);return query;},
+   range:async(from,to)=>({data:rows().slice(from,to+1)}),
+   limit:async max=>({data:(table==='studio_feedback'?feedback.filter(item=>item.post_id===postId).reverse():rows()).slice(0,max)}),
+   maybeSingle:async()=>({data:table==='studio_posts'?rows()[0]||null:table==='profiles'?{role:'admin',approved:true}:null,error:null})};return query;
+ }};};`;
 const seed = `
 CURRENT_USER={id:'qa-user',name:'QA Administrator',username:'qa',email:'qa@example.com',role:'admin',clients:['brand'],approved:true,color:'#c8f065'};
-DB.users=[CURRENT_USER,{id:'teammate',name:'A teammate with a longer display name',email:'teammate@example.com',role:'team',clients:['brand'],approved:true,color:'#6eb5ff'}];
+DB.users=[CURRENT_USER,{id:'teammate',name:'A teammate with a longer display name',email:'teammate@example.com',role:'team',clients:['brand'],approved:true,color:'#6eb5ff'},
+ {id:'former-staff',name:'Former staff member',role:'team',clients:[],approved:true,updatedAt:'2026-11-23T00:00:00Z'},
+ {id:'client-contact',name:'Client Contact',email:'contact@example.com',role:'client',clients:[],approved:true}];
 DB.clients=[{id:'brand',name:'Caffena Seasonal Campaign',type:'Branding',color:'#ffb547',sortOrder:1,paperFee:0,actualFee:0,timeline:[],guidelines:'Brand guidelines and campaign context. '.repeat(20),contact:'Client contact',email:'marketing@example.com',drive:'https://example.com/references'}];
 DB.tasks=['todo','progress','review','blocked','done'].map((status,i)=>({id:'task-'+i,name:i?'Launch campaign asset '+i:'Build a complete content calendar for the upcoming seasonal campaign',brief:'Campaign objective and deliverables. '.repeat(150),clientIds:['brand'],assignedIds:['qa-user','teammate'],type:'Branding',status,priority:'High',due:todayStr,sortOrder:i+1,updatedAt:'2026-11-13T00:00:00Z',refs:'https://pin.it/concept,https://pinterest.com/pin/reference'}));
 DB.recurring=[{...DB.tasks[0],repeatType:'monthly',anchorDate:todayStr}];
-bindBaseEvents();showApp();initApp();showPage('tasks');
-window.__mobileQA={setPage:showPage,setRole:role=>{CURRENT_USER.role=role;renderTasksPage();},setTimer:()=>{focusTimerState={...focusTimerState,running:true,remainingMs:72*3600000,endsAt:Date.now()+72*3600000};setFocusRunningView('floating');showPage('tasks');},stopTimer:()=>{focusTimerState.running=false;renderAll();},showAuth:mode=>{showAuthScreen();setAuthMode(mode);},confirmEmail:()=>openSignupConfirmation('a-teammate-with-a-long-email-address@example.com')};
+loadWorkspace=async()=>{
+ const former=DB.users.find(user=>user.id==='former-staff');
+ if(former?.removedAt)former.loginPurgeAt=new Date(Date.parse(former.removedAt)+30*24*60*60*1000).toISOString();
+};
+if(new URLSearchParams(window.location.search).has('restore-navigation')){
+ DB.clients.push({...DB.clients[0],id:'second-brand',name:'Second brand',sortOrder:2});
+ CURRENT_USER=null;
+ ensureProfile=async()=>({role:'admin',approved:true});
+ checkRecurringGeneration=async()=>{};
+ void bootstrap();
+} else {
+ bindBaseEvents();showApp();initApp();showPage('tasks');
+}
+window.__mobileQA={setPage:showPage,setRole:role=>{CURRENT_USER.role=role;renderTasksPage();},setTimer:()=>{focusTimerState={...focusTimerState,running:true,remainingMs:72*3600000,endsAt:Date.now()+72*3600000};setFocusRunningView('floating');showPage('tasks');},stopTimer:()=>{focusTimerState.running=false;renderAll();},showAuth:mode=>{showAuthScreen();setAuthMode(mode);},confirmEmail:()=>openSignupConfirmation('a-teammate-with-a-long-email-address@example.com'),
+ seedGrid:async()=>{
+  const now=new Date();
+  const add=(id,title,date)=>supabase.rpc('save_studio_post',{p_id:id,p_client:'brand',p_title:title,p_date:date,p_caption:'',p_kind:'post',p_version:0});
+  for(let i=1;i<=10;i++)await add('grid-'+i,'Grid post '+i,localDate(now).slice(0,8)+String(i).padStart(2,'0'));
+  await add('grid-archive','Previous month post',localDate(new Date(now.getFullYear(),now.getMonth()-1,10)));
+ },
+ seedGridSwap:async(reviewed)=>{
+  const month=localDate().slice(0,7);
+  for(const [id,title,day] of [['grid-move','Move this post','22'],['grid-anchor','Swap with this post','16'],
+    ['grid-middle-a','Keep in the first row','20'],['grid-middle-b','Another neighboring post','18']]){
+   await supabase.rpc('save_studio_post',{p_id:id,p_client:'brand',p_title:title,p_date:month+'-'+day,p_caption:'',p_kind:'post',p_version:0,p_artwork:id+'.png'});
+   if(reviewed&&id==='grid-anchor'){
+    await supabase.rpc('act_on_studio_post_internal',{p_id:id,p_version:1,p_action:'submit_review'});
+    await supabase.rpc('act_on_studio_post_internal',{p_id:id,p_version:2,p_action:'approve_internal'});
+   }
+  }
+  return month;
+ },
+ signInAsLegacyClient:async()=>{ensureProfile=async()=>({id:'client-contact',role:'client',approved:true});await hydrateFromSession({id:'client-contact'});}};
 `;
 const types = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.png':'image/png' };
 const server = http.createServer(async (req,res) => {
@@ -62,11 +161,258 @@ try {
     for(let i=0;i<first.length;i+=4)if([0,1,2,3].some(c=>first[i+c]!==second[i+c]))changed++;
     return changed/(first.length/4);
   },[before.toString('base64'),after.toString('base64')]);
+  const planContent=async width=>{
+    await page.evaluate(()=>showPage('studio'));
+    assert.equal(await page.locator('#topbar-month').isVisible(),false);
+    if(width<=640)assert.equal(await page.locator('.app-topbar').evaluate(el=>getComputedStyle(el).gridTemplateRows),'56px');
+    const close=page.getByRole('button',{name:'Close content',exact:true});
+    const save=page.getByRole('button',{name:'Save draft',exact:true});
+    const date=page.getByLabel('Planned date',{exact:true});
+    const postTitle='Spring launch';
+    const postButton=page.getByRole('button',{name:'Post: '+postTitle,exact:true});
+    const grid=page.getByRole('group',{name:'Feed post tiles'});
+    const showGrid=page.getByRole('button',{name:'Instagram grid',exact:true});
+    await page.getByRole('button',{name:'+ New content',exact:true}).click();
+    await page.getByLabel('Title',{exact:true}).fill('Private story');
+    await page.getByLabel('Format',{exact:true}).selectOption('story');
+    const datePrefix=(await date.inputValue()).slice(0,8);
+    await date.fill(datePrefix+'14');
+    await save.click();
+    await page.getByRole('heading',{name:'Private story',exact:true}).waitFor();
+    await close.click();
+    await showGrid.click();
+    const emptyTile=grid.getByRole('button',{name:'Add post, tile 5',exact:true});
+    await emptyTile.waitFor();
+    assert.equal(await grid.getByRole('button').count(),9);
+    assert.equal(await grid.evaluate(el=>getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length),3);
+    if(width===1440)await emptyTile.press('Enter');
+    else await emptyTile.click();
+    await page.getByRole('heading',{name:'New post',exact:true}).waitFor();
+    assert.equal(await page.locator('dialog[open]').evaluate(el=>el.ownerDocument.activeElement.name),'artwork');
+    await page.getByLabel('Title',{exact:true}).fill(postTitle);
+    await page.getByLabel('Caption',{exact:true}).fill('This caption will be reviewed.');
+    await page.locator('[name="artwork"]').setInputFiles(path.join(root,'assets/bingeberry-mark.png'));
+    assert.equal(await date.inputValue(),'');
+    await save.click();
+    assert.equal(await date.evaluate(el=>el.validity.valueMissing),true);
+    await date.fill(datePrefix+'12');
+    await save.click();
+    await page.getByRole('heading',{name:postTitle,exact:true}).waitFor();
+    await page.locator('dialog[open] .studio-artwork img').waitFor();
+    await close.click();
+    const gridId=await postButton.getAttribute('data-studio-open');
+    assert.equal(await grid.locator('[data-studio-feed-tile]').count(),9);
+    await page.getByRole('button',{name:'Calendar',exact:true}).click();
+    assert.equal(await postButton.getAttribute('data-studio-open'),gridId);
+    await postButton.click();
+    await page.getByRole('heading',{name:postTitle,exact:true}).waitFor();
+    assert.equal(await page.locator('dialog[open]').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    if(width===390||width===1440)await page.screenshot({path:`/tmp/bingeberry-studio-drawer-${width}.png`,animations:'disabled'});
+    await page.keyboard.press('Escape');
+    await showGrid.click();
+    await postButton.click();
+    await page.getByRole('button',{name:'Submit for internal review',exact:true}).click();
+    await page.locator('dialog[open] .studio-status-in_review').waitFor();
+    await page.getByRole('button',{name:'Approve draft',exact:true}).click();
+    await page.locator('dialog[open] .studio-status-ready_to_send').waitFor();
+    if(width===1440) {
+      await page.getByRole('button',{name:'Edit content',exact:true}).click();
+      await page.locator('[name="artwork"]').setInputFiles(path.join(root,'assets/bingeberry-logo.png'));
+      await save.click();
+      await page.locator('dialog[open] .studio-status-draft').waitFor();
+      await page.getByText('Earlier version',{exact:true}).first().waitFor();
+      assert.equal(await page.getByRole('button',{name:'Mark as sent',exact:true}).count(),0);
+      await page.getByRole('button',{name:'Submit for internal review',exact:true}).click();
+      await page.getByRole('button',{name:'Approve draft',exact:true}).click();
+      await page.locator('dialog[open] .studio-status-ready_to_send').waitFor();
+    }
+    assert.equal(await page.getByRole('button',{name:'Mark as posted',exact:true}).count(),0);
+    await page.getByLabel('Shared link (optional)',{exact:true}).fill('https://drive.google.com/example');
+    await page.getByRole('button',{name:'Mark as sent',exact:true}).click();
+    await page.locator('dialog[open] .studio-status-awaiting_client').waitFor();
+    await page.getByLabel('Client response',{exact:true}).fill('Approved by the brand lead on WhatsApp.');
+    await page.getByRole('button',{name:'Record client approval',exact:true}).click();
+    await page.locator('dialog[open] .studio-status-approved').waitFor();
+    assert.equal(await page.getByRole('link',{name:'Open shared draft',exact:true}).getAttribute('href'),'https://drive.google.com/example');
+    await page.getByRole('button',{name:'Mark as posted',exact:true}).click();
+    await page.locator('dialog[open] .studio-status-posted').waitFor();
+    await close.click();
+    await postButton.waitFor();
+    await noOverflow(`Instagram grid at ${width}px`);
+    if(width===390||width===1440)await page.screenshot({path:`/tmp/bingeberry-studio-grid-${width}.png`,animations:'disabled'});
+    assert.equal(await page.getByRole('button',{name:'Story: Private story',exact:true}).count(),0);
+    await page.getByRole('button',{name:'Calendar',exact:true}).click();
+    await page.getByRole('button',{name:'Story: Private story',exact:true}).waitFor();
+    await noOverflow(`Studio at ${width}px`);
+  };
+  const editGrid=async width=>{
+    const month=await page.evaluate(reviewed=>window.__mobileQA.seedGridSwap(reviewed),width===1440);
+    const gridView=page.getByRole('button',{name:'Instagram grid',exact:true});
+    const calendarView=page.getByRole('button',{name:'Calendar',exact:true});
+    const anchor=page.getByRole('button',{name:'Post: Swap with this post',exact:true});
+    const movable=page.getByRole('button',{name:'Post: Move this post',exact:true});
+    const posted=page.getByRole('button',{name:'Post: Spring launch',exact:true});
+    const close=page.getByRole('button',{name:'Close content',exact:true});
+    const point=async tile=>{
+      const box=await tile.boundingBox();
+      return {x:box.x+box.width*.4,y:box.y+box.height*.4};
+    };
+    const mouseDrop=async(from,to)=>{
+      const start=await point(from),end=await point(to);
+      await page.mouse.move(start.x,start.y);await page.mouse.down();
+      await page.mouse.move(end.x,end.y,{steps:8});await page.mouse.up();
+    };
+    const touchWith=async run=>{
+      const session=await page.context().newCDPSession(page);
+      try {await run((type,touchPoints)=>session.send('Input.dispatchTouchEvent',{type,touchPoints}));}
+      finally {await session.detach();}
+    };
+    await gridView.click();
+    const image=movable.locator('img');
+    await image.waitFor();
+    assert.equal(await page.getByRole('group',{name:'Feed post tiles'}).getByRole('button').count(),9);
+    assert.equal(await posted.getAttribute('data-studio-movable'),null);
+    if(width===390)await movable.tap();
+    else await movable.press('Enter');
+    await page.getByRole('heading',{name:'Move this post',exact:true}).waitFor();
+    await close.click();
+    if(width===320) {
+      await movable.press('m');await movable.press('Escape');
+      assert.equal(await movable.getAttribute('data-feed-picked'),null);
+      await movable.press('m');await posted.press('Enter');
+      await page.getByText('Posted content is locked.',{exact:true}).waitFor();
+      await movable.press('m');await anchor.press('Enter');
+    } else if(width===390){
+      await page.setViewportSize({width,height:520});
+      await image.scrollIntoViewIfNeeded();
+      const scrollTop=await page.locator('#main-content').evaluate(el=>el.scrollTop);
+      const start=await point(image);
+      await touchWith(async touch=>{
+        await touch('touchStart',[start]);
+        await touch('touchMove',[{x:start.x,y:start.y-82}]);
+        await touch('touchEnd',[]);
+      });
+      await page.waitForFunction(before=>document.getElementById('main-content').scrollTop>before,scrollTop);
+      assert.equal(await movable.getAttribute('data-feed-picked'),null);
+      await page.setViewportSize({width,height:844});
+      await page.locator('#main-content').evaluate(el=>{
+        el.scrollTo({top:0,behavior:'instant'});
+        return new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      });
+      await image.scrollIntoViewIfNeeded();
+      const from=await point(image);
+      await touchWith(async touch=>{
+        await touch('touchStart',[from]);
+        await page.locator('[data-studio-feed-tile="grid-move"][data-feed-picked]').waitFor();
+        await touch('touchMove',[await point(anchor)]);
+        await page.locator('[data-feed-drop]').waitFor();
+        await touch('touchEnd',[]);
+      });
+    } else {
+      await image.scrollIntoViewIfNeeded();
+      page.once('dialog',async dialog=>{assert.match(dialog.message(),/Both posts will return to Draft/);await dialog.accept();});
+      await mouseDrop(image,anchor);
+    }
+    await page.getByText('The calendar has been updated.',{exact:false}).waitFor();
+    await movable.waitFor();
+    const ordered=await page.locator('.studio-feed [data-studio-open]').evaluateAll(tiles=>tiles.map(tile=>tile.dataset.studioOpen));
+    assert.deepEqual(ordered.slice(0,4),['grid-anchor','grid-middle-a','grid-middle-b','grid-move']);
+    if(width===320)assert.equal(await movable.evaluate(el=>el===document.activeElement),true);
+    await calendarView.click();await movable.waitFor();
+    const onDay=(day,id)=>page.locator(`.studio-day:has([data-studio-date="${month}-${day}"]) [data-studio-open="${id}"]`);
+    assert.equal(await onDay('16','grid-move').count(),1);
+    assert.equal(await onDay('22','grid-anchor').count(),1);
+    assert.equal(await onDay('16','grid-anchor').count(),0);
+    assert.equal(await onDay('22','grid-move').count(),0);
+
+    if(width===1440){
+      await gridView.click();await image.scrollIntoViewIfNeeded();
+      await mouseDrop(image,page.getByRole('button',{name:/^Add post, tile/}).first());
+      await page.getByRole('heading',{name:'Reschedule post',exact:true}).waitFor();
+      assert.equal(await page.locator('dialog[open]').evaluate(el=>el.ownerDocument.activeElement.name),'date');
+      await page.getByLabel('Planned date',{exact:true}).fill(month+'-18');
+      await page.getByRole('button',{name:'Save draft',exact:true}).click();
+      await page.getByRole('heading',{name:'Move this post',exact:true}).waitFor();
+      await close.click();
+      await calendarView.click();await movable.waitFor();
+      assert.equal(await onDay('18','grid-move').count(),1);
+      assert.equal(await onDay('22','grid-anchor').count(),1);
+    }
+    await gridView.click();await movable.click();
+    const remove=page.getByRole('button',{name:'Delete from plan',exact:true});
+    page.once('dialog',dialog=>dialog.dismiss());await remove.click();
+    assert.equal(await remove.isVisible(),true);
+    page.once('dialog',dialog=>dialog.accept());await remove.click();
+    await page.getByText('Removed from the plan. The calendar has been updated.',{exact:true}).waitFor();
+    await anchor.waitFor();
+    assert.equal(await movable.count(),0);
+    await calendarView.click();await anchor.waitFor();
+    assert.equal(await movable.count(),0);
+  };
   for (const width of [320,390,430,640]) {
     await page.setViewportSize({width,height:844});await visit();
     for (const name of ['dashboard','tasks','week','month','monthly','goals','guidelines','clients','team','recurring','settings','calendar','focus','mywork']) {
       await page.evaluate(name=>window.__mobileQA.setPage(name),name);await noOverflow(`${name} at ${width}px`);
     }
+    await page.evaluate(()=>showPage('clients'));
+    await page.getByRole('combobox',{name:'Filter by client'}).selectOption('brand');
+    assert.equal(await page.locator('#clients-grid .client-card').count(),1);
+    await page.getByRole('combobox',{name:'Filter by client'}).selectOption('');
+    await noOverflow(`client directory filter at ${width}px`);
+    assert.equal(await page.getByRole('button',{name:'Open client',exact:true}).count(),0);
+    await page.getByRole('button',{name:'Caffena Seasonal Campaign',exact:true}).click();
+    await page.getByRole('heading',{name:'Content studio',exact:true}).waitFor();
+    await page.evaluate(()=>showPage('clients'));
+    await page.getByRole('button',{name:'Idea Station',exact:true}).click();
+    await page.getByRole('textbox',{name:'Title or hook'}).fill('Behind the scenes at Caffena');
+    await page.getByRole('button',{name:'Save idea',exact:true}).click();
+    await page.getByRole('heading',{name:'Behind the scenes at Caffena',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Edit idea',exact:true}).click();
+    await page.getByRole('textbox',{name:'Title or hook'}).fill('Launch-day behind the scenes');
+    await page.getByText('Notes and reference links',{exact:false}).click();
+    await page.getByText('Separate links with commas.',{exact:false}).waitFor();
+    await page.getByRole('textbox',{name:'Reference links',exact:true}).fill('https://pin.it/abc, https://www.pinterest.com/pin/123');
+    await page.getByRole('button',{name:'Save changes',exact:true}).click();
+    await page.getByRole('heading',{name:'Launch-day behind the scenes',exact:true}).waitFor();
+    assert.equal(await page.getByRole('link',{name:'Reference 1 (pin.it)'}).getAttribute('href'),'https://pin.it/abc');
+    assert.equal(await page.getByRole('link',{name:'Reference 2 (www.pinterest.com)'}).getAttribute('href'),'https://www.pinterest.com/pin/123');
+    await noOverflow(`Idea Station at ${width}px`);
+    await planContent(width);
+    if(width===320||width===390)await editGrid(width);
+    await page.evaluate(()=>showPage('client-ideas'));
+    await page.getByRole('link',{name:'Reference 2 (www.pinterest.com)'}).waitFor();
+    if(width===390){
+      await page.screenshot({path:'/tmp/bingeberry-idea-station-mobile.png',animations:'disabled'});
+      await page.evaluate(()=>showPage('settings'));
+      assert.equal(await page.getByRole('button',{name:'Reset to Defaults',exact:true}).count(),0);
+      assert.match(await page.locator('#work-export-note').textContent(),/Excludes Studio.*not a full backup/);
+      const exportButton=page.getByRole('button',{name:'Export Work data (JSON)',exact:true});
+      await exportButton.waitFor();
+      const exported=page.waitForEvent('download');
+      await exportButton.click();
+      const download=await exported;
+      assert.equal(download.suggestedFilename(),'bingeberry-work-export.json');
+      const workData=JSON.parse(await readFile(await download.path(),'utf8'));
+      assert.ok(workData.tasks.length);
+      assert.equal(workData.ideas[0].title,'Launch-day behind the scenes');
+      assert.equal(workData.ideas.length,1);
+      assert.deepEqual(workData.ideas[0].reference_urls,['https://pin.it/abc','https://www.pinterest.com/pin/123']);
+    }
+    await page.evaluate(()=>showPage('team'));
+    assert.equal(await page.locator('[data-person-remove="qa-user"]').count(),0);
+    assert.equal(await page.locator('[data-person-remove="client-contact"]').count(),0);
+    page.once('dialog',dialog=>dialog.accept());await page.locator('[data-person-remove="former-staff"]').click();
+    await page.locator('[data-person-remove="former-staff"]').waitFor({state:'detached'});
+    await page.locator('[data-people-status]').selectOption('removed');
+    await page.getByRole('button',{name:'Review access',exact:true}).waitFor();
+    await page.getByText('Restore before',{exact:false}).waitFor();
+    await noOverflow(`people directory at ${width}px`);
+    if(width===390)await page.screenshot({path:'/tmp/bingeberry-people-mobile.png',animations:'disabled'});
+    assert.equal(await page.locator('#u-role [value="client"],#page-onboarding,#page-client-sharing').count(),0);
+    await page.getByRole('button',{name:'Menu',exact:true}).click();
+    await page.locator('#workspace-navigation [data-task-view="today"]').click();
+    assert.equal(await page.locator('#tasks-page-title').textContent(),'Today');
+    assert.equal(await page.locator('.mobile-menu').getAttribute('aria-expanded'),'false');
     await page.evaluate(()=>showPage('tasks'));
     await page.getByRole('button',{name:'Filters',exact:true}).click();
     await page.locator('#filter-bar [name="assigned"]').selectOption('teammate');await noOverflow(`expanded filters at ${width}px`);
@@ -114,8 +460,18 @@ try {
     await page.evaluate(()=>window.__mobileQA.setRole('team'));
     assert.equal(await page.locator('#mobile-quick-add').isVisible(),false);
     assert.equal(await page.getByRole('button',{name:'+ Add Task',exact:true}).isVisible(),true);
+    await page.evaluate(()=>showPage('studio'));
+    await page.getByRole('button',{name:'Story: Private story',exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Internal review',exact:true}).count(),0);
+    await page.evaluate(()=>showPage('tasks'));
     console.log(`PASS mobile ${width}px: pages, drawer, cards, Board, drafts, forms, permissions and timer`);
     if (width===390) await page.screenshot({path:'/tmp/bingeberry-mobile-390.png'});
+    await page.evaluate(()=>window.__mobileQA.signInAsLegacyClient());
+    await page.getByText('This workspace is for agency staff only. Client sign-in is disabled.',{exact:true}).waitFor();
+    assert.equal(await page.locator('#app').isVisible(),false);
+    assert.equal(await page.locator('#client-portal').count(),0);
+    assert.equal(await page.evaluate(()=>showPage('tasks')),false);
+    assert.equal(await page.evaluate(()=>showPage('studio')),false);
     for (const mode of ['signin','signup','recovery']) {
       await page.evaluate(mode=>window.__mobileQA.showAuth(mode),mode);
       assert.equal(await page.locator('.auth-box').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
@@ -131,7 +487,7 @@ try {
   page=await desktop.newPage();page.on('pageerror',error=>errors.push(error.message));
   for (const width of [641,1280,1440]) {
     await page.setViewportSize({width,height:900});
-    for (const name of ['tasks','dashboard','settings']) {
+    for (const name of ['tasks','dashboard','settings','clients']) {
       await visit(`${base}/?baseline=1`);await page.evaluate(name=>showPage(name),name);
       const geometry=await desktopGeometry();
       const before=await page.screenshot({animations:'disabled'});
@@ -148,6 +504,75 @@ try {
     }
     console.log(`PASS desktop ${width}px: identical geometry; screenshots match within 0.01% raster tolerance`);
   }
+  await page.setViewportSize({width:1440,height:1000});await visit();
+  await page.getByRole('button',{name:'Dark mode',exact:true}).click();
+  await visit();assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+  await page.getByRole('button',{name:'Light mode',exact:true}).click();
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+  await page.evaluate(()=>showPage('clients'));
+  await page.getByRole('button',{name:'Caffena Seasonal Campaign',exact:true}).press('Enter');
+  await page.getByRole('heading',{name:'Content studio',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Work',exact:true}).click();
+  await page.getByRole('heading',{name:'Clients',exact:true}).waitFor();
+  await planContent(1440);
+  await editGrid(1440);
+  await page.evaluate(()=>window.__mobileQA.seedGrid());
+  await page.getByRole('button',{name:'Instagram grid',exact:true}).click();
+  const nextGrid=page.getByRole('button',{name:'Next grid page',exact:true});
+  const gridTiles=page.getByRole('group',{name:'Feed post tiles'});
+  await nextGrid.click();
+  await gridTiles.getByRole('button',{name:'Post: Grid post 2',exact:true}).waitFor();
+  assert.equal(await nextGrid.isDisabled(),true);
+  assert.equal(await gridTiles.locator('[data-studio-feed-tile]').count(),9);
+  await page.getByRole('button',{name:'Previous month',exact:true}).click();
+  await gridTiles.getByRole('button',{name:'Post: Previous month post',exact:true}).waitFor();
+  assert.equal(await nextGrid.count(),0);
+  await page.getByRole('button',{name:'Next month',exact:true}).click();
+  await gridTiles.getByRole('button',{name:'Post: Spring launch',exact:true}).waitFor();
+  assert.equal(await nextGrid.isEnabled(),true);
+
+  page=await desktop.newPage();page.on('pageerror',error=>errors.push(error.message));
+  await visit(`${base}/?restore-navigation`);
+  assert.equal(await page.locator('#page-dashboard.active').isVisible(),true);
+  const taskView=page.locator('[data-task-view="week"]');
+  await page.locator('[data-nav-group="work"],[data-nav-group="tasks"]').evaluateAll(groups=>groups.forEach(group=>{group.open=true;}));
+  await taskView.click();
+  const reloadWorkspace=async()=>{await page.reload();await page.locator('#app.active').waitFor();};
+  await reloadWorkspace();
+  assert.equal(await page.locator('#page-tasks.active').isVisible(),true);
+  assert.equal(await taskView.getAttribute('aria-current'),'page');
+  await page.getByRole('button',{name:'Studio',exact:true}).click();
+  const brand=page.getByRole('combobox',{name:'Brand',exact:true});
+  await brand.selectOption('second-brand');
+  await page.getByRole('button',{name:'Next month',exact:true}).click();
+  await page.getByRole('button',{name:'Instagram grid',exact:true}).click();
+  await page.getByRole('group',{name:'Feed post tiles'}).waitFor();
+  const month=await page.locator('.studio-surface-head p').textContent();
+  await page.getByRole('button',{name:'Add post, tile 1',exact:true}).click();
+  await page.locator('dialog[open]').waitFor();
+  await reloadWorkspace();
+  await page.getByRole('group',{name:'Feed post tiles'}).waitFor();
+  assert.equal(await brand.inputValue(),'second-brand');
+  assert.equal(await page.locator('.studio-surface-head p').textContent(),month);
+  assert.equal(await page.locator('dialog[open]').count(),0);
+  await page.getByRole('button',{name:'Add post, tile 1',exact:true}).click();
+  const draftTitle=page.getByLabel('Title',{exact:true});
+  await draftTitle.fill('Unsaved Studio draft');
+  page.once('dialog',dialog=>dialog.dismiss());
+  await page.getByRole('button',{name:'Close content',exact:true}).click();
+  assert.equal(await draftTitle.inputValue(),'Unsaved Studio draft');
+  let reloadPrompt;
+  page.once('dialog',async dialog=>{reloadPrompt=dialog.type();await dialog.accept();});
+  await reloadWorkspace();
+  assert.equal(reloadPrompt,'beforeunload');
+  await page.getByRole('group',{name:'Feed post tiles'}).waitFor();
+  assert.equal(await brand.inputValue(),'second-brand');
+  assert.equal(await page.locator('dialog[open]').count(),0);
+  await page.getByRole('button',{name:'Work',exact:true}).click();
+  assert.equal(await page.locator('#page-tasks.active').isVisible(),true);
+  assert.equal(await taskView.getAttribute('aria-current'),'page');
+  console.log('PASS reload restores the selected task view and Studio brand, month and grid');
+  console.log('PASS Studio warns before discarding a dirty drawer on close or reload');
   assert.deepEqual(errors,[],'Browser JavaScript errors');
   console.log('PASS mobile layout suite (local fixtures; no live backend requests)');
 } finally {

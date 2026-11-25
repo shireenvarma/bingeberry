@@ -10,6 +10,16 @@ import { attachTaskDragAndDrop } from '../task-dnd.js';
 import { createTaskDetails } from '../task-details.js';
 import { renderTaskBoard, BOARD_STATUSES } from '../task-board.js';
 import { createMobileNavigation } from '../mobile-navigation.js';
+import { createWorkspaceNavigation } from '../navigation/workspace-navigation.js';
+import { createWorkspaceLocation } from '../navigation/workspace-location.js';
+import { matchesTaskView, TASK_VIEWS } from '../navigation/task-views.js';
+import { createIdeaStation } from '../features/clients/ideas/controller.js';
+import { createIdeaRepository } from '../features/clients/ideas/repository.js';
+import { createStudio } from '../features/studio/controller.js';
+import { createStudioRepository } from '../features/studio/repository.js';
+import { bindTheme } from '../navigation/theme.js';
+import {canReviewLogin,createPeopleDirectory} from '../features/access/directory.js';
+import {loadAccountProfiles,removeWorkspaceAccount} from '../features/access/repository.js';
 import { resolveRequestPath } from '../scripts/serve-local.mjs';
 
 const html=fs.readFileSync(new URL('../index.html',import.meta.url),'utf8');
@@ -19,6 +29,8 @@ function app(authClient = null) {
  const context={...utils,window:dom.window,document:dom.window.document,localStorage:dom.window.localStorage,
   BINGEBERRY_CONFIG:authClient ? {supabaseUrl:'https://example.supabase.co',supabaseAnonKey:'test'} : {},createClient:()=>authClient,
   taskBriefContent,escapeTaskText,renderTaskFilters,attachTaskDragAndDrop,createTaskDetails,renderTaskBoard,BOARD_STATUSES,createMobileNavigation,
+  createWorkspaceNavigation,createWorkspaceLocation,matchesTaskView,TASK_VIEWS,createIdeaStation,createIdeaRepository,createStudio,createStudioRepository,bindTheme,
+  canReviewLogin,createPeopleDirectory,loadAccountProfiles,removeWorkspaceAccount,
   crypto:globalThis.crypto,URL:globalThis.URL,URLSearchParams,Blob,console:{...console,error:()=>{}},structuredClone,
   setTimeout:()=>1,clearTimeout:()=>{},setInterval:()=>1,clearInterval:()=>{},confirm:()=>true};
  vm.createContext(context);vm.runInContext(source,context);
@@ -26,6 +38,226 @@ function app(authClient = null) {
  DB.users=[CURRENT_USER]; DB.clients=[{id:'brand',name:'Brand',type:'Personal',color:'#abcdef',paperFee:0,actualFee:0,timeline:[]}];`,context);
  return {dom,context,run:code=>vm.runInContext(code,context)};
 }
+
+test('legacy client login is blocked before workspace reads and clears previously rendered agency data',async()=>{
+ const {dom,context,run}=app();
+ run(`DB.tasks=[{id:'secret-task',name:'Private agency task',clientIds:['brand'],assignedIds:['user'],type:'Personal',status:'todo',priority:'Medium',due:todayStr,sortOrder:1}];showPage('tasks');
+ openTaskDetails('secret-task');editUser('user');showToast('Secret task information');
+ ensureProfile=async()=>({id:'external',full_name:'Client Contact',role:'client',approved:true});
+ let requestedWorkspace=false;loadWorkspace=async()=>{requestedWorkspace=true;};`);
+ await context.hydrateFromSession({id:'external'});
+ assert.equal(run('requestedWorkspace'),false);
+ assert.equal(dom.window.document.getElementById('client-portal'),null);
+ assert.match(dom.window.document.getElementById('auth-err').textContent,/Client sign-in is disabled/);
+ assert.equal(dom.window.document.getElementById('app').classList.contains('active'),false);
+ assert.doesNotMatch(dom.window.document.body.textContent,/Private agency task/);
+ assert.equal(run('DB.tasks.length'),0);assert.equal(context.showPage('tasks'),false);
+ assert.equal(run('canCreateTask()'),false);assert.equal(run('canViewGoals()'),false);
+ assert.equal(run('CURRENT_USER'),null);dom.window.close();
+});
+
+test('signing out from Idea Station and signing back in as a teammate resets routes, filters and the old draft',async()=>{
+ const {dom,context,run}=app();const doc=dom.window.document;
+ context.createIdeaRepository=()=>({list:async()=>[]});
+ run(`showPage('client-ideas');activeFilters.client='brand';activeTaskView='overdue';byId('main-content').scrollTop=100;`);
+ await new Promise(resolve=>setImmediate(resolve));
+ const title=doc.querySelector('#idea-station-root [name="title"]');title.value='Private unsaved hook';
+ title.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+ run(`showAuthScreen();ensureProfile=async()=>({role:'team',approved:true});
+ loadWorkspace=async()=>{DB.users=[{id:'second',name:'Second user',role:'team',clients:[],color:'#abcdef',approved:true}];};`);
+ await context.hydrateFromSession({id:'second'});
+ assert.equal(doc.querySelector('#app .page.active').id,'page-mywork');
+ assert.equal(run('activeFilters.client'),'All');assert.equal(run('activeTaskView'),'all');
+ assert.equal(doc.getElementById('main-content').scrollTop,0);
+ assert.equal(doc.querySelector('#idea-station-root [name="title"]'),null);
+ assert.equal(context.showPage('clients'),true);
+ dom.window.close();
+});
+
+test('an account change while in Studio opens the new admin on the dashboard',async()=>{
+ const {dom,context,run}=app();const doc=dom.window.document;
+ context.createStudioRepository=()=>({list:async()=>({rows:[],images:{}})});
+ run(`showPage('studio');ensureProfile=async()=>({role:'admin',approved:true});
+ loadWorkspace=async()=>{DB.users=[{id:'second',name:'Second admin',role:'admin',clients:[],color:'#abcdef',approved:true}];};`);
+ await context.hydrateFromSession({id:'second'});
+ assert.equal(doc.querySelector('#app .page.active').id,'page-dashboard');
+ assert.equal(context.showPage('clients'),true);
+ dom.window.close();
+});
+
+test('a teammate resumes their saved task view; unavailable or invalid tab storage is harmless',()=>{
+ const {dom,run}=app();const doc=dom.window.document,storage=dom.window.sessionStorage;
+ const location=createWorkspaceLocation(()=>storage);
+ run("CURRENT_USER.role='team';openTaskView('week');");
+ assert.deepEqual(location.read('user'),{page:'tasks',taskView:'week'});
+ assert.equal(location.read('another-account'),null);
+ run("clearInternalWorkspace();initApp();");
+ assert.equal(doc.querySelector('#app .page.active').id,'page-tasks');
+ assert.equal(doc.querySelector('[data-task-view="week"]').getAttribute('aria-current'),'page');
+ location.save('user',{page:'client-portal'});
+ run('initApp()');
+ assert.equal(doc.querySelector('#app .page.active').id,'page-mywork');
+ storage.setItem(storage.key(0),'not json');
+ assert.equal(location.read('user'),null);
+ Object.defineProperty(dom.window,'sessionStorage',{get(){throw new Error('Storage blocked');}});
+ run("initApp();showPage('settings')");
+ assert.equal(doc.querySelector('#app .page.active').id,'page-settings');
+ dom.window.close();
+});
+
+test('restoring Studio validates the saved brand, month and review permission',async()=>{
+ const {dom,context,run}=app();const doc=dom.window.document;
+ const location=createWorkspaceLocation(()=>dom.window.sessionStorage);
+ const reads=[];
+ context.createStudioRepository=()=>({list:async(client,actor,range,view)=>{
+  reads.push([client,actor,range.first,view]);return {rows:[],images:{}};
+ }});
+ location.save('user',{page:'studio',studio:{clientId:'removed-brand',month:'2026-14',view:'review'},work:{page:'goals'}});
+ run("CURRENT_USER.role='team';bindBaseEvents();initApp();");
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(reads,[['brand','user',run("todayStr.slice(0,7)+'-01'"),'calendar']]);
+ assert.equal(doc.querySelector('#app .page.active').id,'page-studio');
+ assert.equal(doc.querySelector('[data-studio-view="review"]'),null);
+ assert.equal(location.read('user').studio.clientId,'brand');
+ doc.querySelector('[data-workspace-area="work"]').click();
+ assert.equal(doc.querySelector('#app .page.active').id,'page-mywork');
+ dom.window.close();
+});
+
+test('changing the Idea Station brand updates the page that will be restored',async()=>{
+ const {dom,context,run}=app();const doc=dom.window.document;
+ context.createIdeaRepository=()=>({list:async()=>[]});
+ run("DB.clients.push({...DB.clients[0],id:'other',name:'Other brand'});showPage('client-ideas');");
+ const select=doc.querySelector('[data-idea-client]');
+ select.value='other';select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+ run('clearInternalWorkspace();');
+ run("DB.users=[CURRENT_USER];DB.clients=[{id:'brand',name:'Brand'},{id:'other',name:'Other brand'}];initApp();");
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(doc.querySelector('#app .page.active').id,'page-client-ideas');
+ assert.equal(doc.querySelector('[data-idea-client]').value,'other');
+ dom.window.close();
+});
+
+test('Studio keeps the selected brand, preserves the active month on render, and returns to the last Work page',async()=>{
+ const {dom,context,run}=app();const doc=dom.window.document;
+ context.createIdeaRepository=()=>({list:async()=>[]});
+ const reads=[];
+ context.createStudioRepository=()=>({list:async(client,actor,range)=>{reads.push([client,actor,range.first]);return {rows:[],images:{}};}});
+ run(`bindBaseEvents();DB.clients.push({...DB.clients[0],id:'other',name:'Other brand'});showPage('clients');showPage('studio',{clientId:'other'});`);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(doc.querySelector('#app .page.active').id,'page-studio');
+ assert.equal(doc.getElementById('app').dataset.area,'studio');
+ assert.equal(doc.getElementById('topbar-month').hidden,true);
+ assert.equal(doc.querySelector('[data-studio-client]').value,'other');
+ doc.querySelector('[data-studio-action="next"]').click();
+ await new Promise(resolve=>setImmediate(resolve));
+ const month=doc.querySelector('.studio-surface h2').textContent;
+ run('renderAll()');assert.equal(doc.querySelector('.studio-surface h2').textContent,month);
+ assert.equal(reads.length,2);assert.notEqual(reads[0][2],reads[1][2]);
+ doc.querySelector('[data-workspace-area="work"]').click();
+ assert.equal(doc.querySelector('#app .page.active').id,'page-clients');
+ assert.equal(doc.getElementById('topbar-month').hidden,false);
+ run(`showAuthScreen();`);
+ assert.equal(doc.getElementById('studio-root').textContent,'');
+ assert.equal(run('studio'),null);dom.window.close();
+});
+
+test('the client deletion confirmation mentions ideas and can be cancelled before any request',async()=>{
+ const {dom,context}=app();let warning;
+ context.confirm=text=>{warning=text;return false;};
+ await context.deleteClient('brand');assert.match(warning,/Idea Station drafts and references.*will be deleted/);
+ assert.match(warning,/shared with other clients stays linked/);
+ assert.match(warning,/Work export does not back up Studio/);
+ dom.window.close();
+});
+
+test('the partial Work export includes ideas, discloses exclusions and aborts on failures or account changes',async()=>{
+ const {dom,context,run}=app();const doc=dom.window.document;
+ const downloads=[];const messages=[];let requests=0,blob,finish;
+ const idea={id:'a',client_id:'brand',title:'Campaign hook',reference_urls:['https://pin.it/abc','https://pin.it/xyz']};
+ context.URL={createObjectURL:value=>{blob=value;return 'blob:test';},revokeObjectURL:()=>{}};
+ dom.window.HTMLAnchorElement.prototype.click=function(){downloads.push(this.download);};
+ context.createIdeaRepository=()=>({listForExport:async actor=>{requests++;assert.equal(actor,'user');return [idea];}});
+ context.recordMessage=(...args)=>messages.push(args);run('showToast=recordMessage;');
+ assert.equal(doc.getElementById('export-workspace').textContent,'Export Work data (JSON)');
+ assert.match(doc.getElementById('work-export-note').textContent,/Excludes Studio.*not a full backup/);
+ assert.equal(doc.querySelector('[onclick="resetData()"]'),null);
+ assert.equal(dom.window.resetData,undefined);
+ await context.exportData();assert.equal(downloads[0],'bingeberry-work-export.json');
+ const payload=JSON.parse(await blob.text());assert.deepEqual(payload.ideas,[idea]);assert.equal(payload.clients[0].id,'brand');
+ assert.equal(doc.getElementById('export-workspace').disabled,false);
+ run(`CURRENT_USER.role='team';`);await context.exportData();assert.equal(requests,1);assert.equal(downloads.length,1);
+ run(`CURRENT_USER.role='admin';`);
+ context.createIdeaRepository=()=>({listForExport:async()=>{throw Error('Idea fetch failed');}});
+ await context.exportData();assert.equal(downloads.length,1);assert.deepEqual(messages.at(-1),['Idea fetch failed','error']);
+ context.createIdeaRepository=()=>({listForExport:()=>new Promise(resolve=>{finish=resolve;})});
+ const pending=context.exportData();assert.equal(doc.getElementById('export-workspace').disabled,true);
+ run('showAuthScreen();');finish([idea]);await pending;
+ assert.equal(downloads.length,1);assert.equal(doc.getElementById('export-workspace').disabled,false);
+ dom.window.close();
+});
+
+test('retired onboarding and sharing URLs do not replace the active Work page',()=>{
+ const {dom,context,run}=app();
+ run(`showPage('clients');`);
+ for(const route of ['onboarding','client-sharing']) {
+  assert.equal(context.showPage(route),false);
+  assert.equal(dom.window.document.getElementById('page-'+route),null);
+ }
+ assert.equal(run('currentPage'),'clients');
+ dom.window.close();
+});
+
+test('external contacts are excluded from task assignees, workload and person filters',()=>{
+ const {dom,run,context}=app();
+ run(`DB.users.push({id:'external',name:'External Contact',role:'client',clients:['brand'],approved:true});showPage('tasks');openTaskModal();`);
+ assert.equal(dom.window.document.querySelector('#t-assigned-list [value="external"]'),null);
+ assert.equal(dom.window.document.querySelector('#filter-bar [name="assigned"] [value="external"]'),null);
+ context.showPage('dashboard');assert.doesNotMatch(dom.window.document.getElementById('team-updates-grid').textContent,/External Contact/);
+ dom.window.close();
+});
+
+test('the account editor never offers or promotes a client account but still saves staff roles',async()=>{
+ const {dom,run,context}=app();const calls=[];context.recordAccess=(...args)=>calls.push(args);
+ run(`DB.users.push({id:'contact',role:'client'},{id:'member',name:'Staff Member',username:'member',email:'staff@example.com',role:'team',clients:['brand'],approved:true,updatedAt:'version'});
+ ensureSession=async()=>({user:{id:'user'}});loadWorkspace=async()=>{};rpc=async(...args)=>recordAccess(...args);`);
+ const doc=dom.window.document;
+ assert.equal(doc.querySelector('#u-role [value="client"]'),null);
+ context.editUser('contact');assert.equal(doc.getElementById('user-modal').classList.contains('open'),false);
+ context.editUser('member');doc.getElementById('u-role').value='manager';
+ doc.getElementById('edit-user-id').value='contact';
+ await context.saveUser();assert.equal(calls.length,0);
+ doc.getElementById('edit-user-id').value='member';
+ await context.saveUser();assert.equal(calls.length,1);assert.equal(calls[0][0],'save_team_member');
+ assert.equal(calls[0][1].p_id,'member');assert.equal(calls[0][1].p_profile.role,'manager');
+ assert.deepEqual([...calls[0][1].p_clients],['brand']);
+ assert.equal(doc.getElementById('user-modal').classList.contains('open'),false);dom.window.close();
+});
+
+test('removal blocks duplicate requests and reports committed access removal even if refresh fails',async()=>{
+ const {dom,run,context}=app();const calls=[],messages=[];let finish;
+ const pending=new Promise(resolve=>{finish=resolve;});
+ context.removeWorkspaceAccount=async(...args)=>{calls.push(args);await pending;return {removed_at:'2026-11-23T12:00:00Z',updated_at:'new-version'};};
+ context.recordMessage=(...args)=>messages.push(args);
+ run(`DB.users.push({id:'member',name:'Designer',role:'team',email:'design@example.com',approved:true,clients:['brand'],updatedAt:'version'});
+ loadWorkspace=async()=>{throw Error('Offline')};showToast=recordMessage;showPage('team');`);
+ const first=context.removePerson('member');await context.removePerson('member');assert.equal(calls.length,1);
+ finish();await first;
+ assert.equal(run("DB.users.find(user=>user.id==='member').approved"),false);
+ assert.doesNotMatch(dom.window.document.querySelector('#users-grid tbody').textContent,/Designer/);
+ assert.equal(messages.at(-1)[1],'success');assert.match(messages.at(-1)[0],/Access removed/);
+ dom.window.close();
+});
+
+test('editing existing work preserves removed assignees until explicitly reassigned, but new tasks exclude them',()=>{
+ const {dom,run,context}=app();
+ run(`DB.users.push({id:'removed',name:'Former designer',role:'team',removedAt:'2026-11-23',approved:false,clients:[]});
+ DB.tasks=[{id:'history',name:'Existing work',clientIds:['brand'],assignedIds:['removed'],type:'Personal',status:'todo',priority:'Medium',due:todayStr,sortOrder:1,reminders:[]}];`);
+ context.openTaskModal();assert.equal(dom.window.document.querySelector('#t-assigned-list [value="removed"]'),null);
+ context.editTask('history');assert.equal(dom.window.document.querySelector('#t-assigned-list [value="removed"]').checked,true);
+ assert.match(dom.window.document.getElementById('t-assigned-list').textContent,/Former designer \(removed\)/);
+ dom.window.close();
+});
 
 test('untrusted names, briefs, colors and reference URLs render as inert text',()=>{
  const {dom,run,context}=app();
@@ -50,7 +282,7 @@ test('untrusted names, briefs, colors and reference URLs render as inert text',(
 
 test('filters combine and clear without adding controls as the team grows',()=>{
  const {dom,run}=app();
- run(`DB.users=Array.from({length:100},(_,i)=>({id:String(i),name:'Person '+i,approved:true}));
+ run(`DB.users=Array.from({length:100},(_,i)=>({id:String(i),name:'Person '+i,role:'team',approved:true}));
  DB.tasks=[{id:'a',name:'Task',clientIds:['brand'],assignedIds:['5'],type:'Personal',status:'todo',priority:'Medium',due:todayStr,sortOrder:1}];
  setFilter('client','brand'); setFilter('type','Personal'); setFilter('assigned','5');`);
  const bar=dom.window.document.getElementById('filter-bar');
@@ -115,6 +347,60 @@ test('mobile stylesheet is explicitly limited to phone widths',()=>{
  const {dom}=app();
  assert.equal(dom.window.document.querySelector('link[href="./mobile.css"]').media,'(max-width: 640px)');
  assert.match(dom.window.document.querySelector('meta[name="viewport"]').content,/viewport-fit=cover/);
+ dom.window.close();
+});
+
+test('Idea Station navigation highlights the client route rather than the last task view',()=>{
+ const {dom,run,context}=app();context.createIdeaRepository=()=>({list:async()=>[]});
+ run("showPage('tasks');showPage('client-ideas')");
+ assert.equal(dom.window.document.querySelector('#workspace-navigation [aria-current="page"]').dataset.page,'clients');
+ dom.window.close();
+});
+
+test('the Clients landing page filters all admin clients, resets missing selections and explains an empty list',()=>{
+ const {dom,run}=app();const doc=dom.window.document;
+ run(`bindBaseEvents();DB.clients.push({...DB.clients[0],id:'other',name:'Another brand'});showPage('clients');`);
+ const filter=doc.getElementById('client-directory-filter');
+ const select=value=>{filter.value=value;filter.dispatchEvent(new dom.window.Event('change',{bubbles:true}));};
+ const cards=()=>[...doc.querySelectorAll('#clients-grid .client-name')].map(el=>el.textContent);
+ assert.deepEqual([...filter.options].map(option=>option.textContent),['All clients','Brand','Another brand']);
+ assert.deepEqual(cards(),['Brand','Another brand']);
+ select('other');assert.deepEqual(cards(),['Another brand']);assert.equal(doc.getElementById('client-directory-count').textContent,'1 of 2 clients');
+ select('');assert.deepEqual(cards(),['Brand','Another brand']);
+ select('other');run('DB.clients.pop();renderClients();');assert.equal(filter.value,'');assert.deepEqual(cards(),['Brand']);
+ run('DB.clients=[];renderClients();');assert.deepEqual(cards(),[]);assert.equal(doc.getElementById('client-directory-tools').hidden,true);
+ assert.equal(doc.getElementById('client-directory-empty').hidden,false);assert.match(doc.getElementById('client-directory-empty').textContent,/No clients to display/);
+ run(`CURRENT_USER.role='team';CURRENT_USER.clients=[];renderClients();`);
+ assert.match(doc.getElementById('client-directory-empty').textContent,/No clients assigned to you/);
+ dom.window.close();
+});
+
+test('leaving a dirty idea cannot change route or task scope when discard is cancelled',async()=>{
+ const {dom,run,context}=app();const doc=dom.window.document;
+ context.createIdeaRepository=()=>({list:async()=>[]});
+ context.confirm=()=>false;
+ run("showPage('client-ideas')");await new Promise(resolve=>setImmediate(resolve));
+ const field=doc.querySelector('#idea-station-root [name="title"]');field.value='Unsaved hook';field.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+ doc.querySelector('[data-task-view="today"]').click();
+ assert.equal(run('currentPage'),'client-ideas');assert.equal(run('activeTaskView'),'all');
+ assert.equal(field.value,'Unsaved hook');assert.equal(doc.querySelector('#workspace-navigation [aria-current]').dataset.page,'clients');
+ dom.window.close();
+});
+
+test('Idea Station stays in the selected client workspace and protects drafts from navigation',async()=>{
+ const {dom,run,context}=app();const doc=dom.window.document;
+ context.createIdeaRepository=()=>({list:async()=>[]});
+ context.confirm=()=>false;
+ run(`DB.clients.push({...DB.clients[0],id:'other',name:'Another brand'});showPage('clients');byId('main-content').scrollTop=100;showPage('client-ideas',{clientId:'other'});`);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(doc.getElementById('main-content').scrollTop,0);
+ assert.equal(doc.querySelector('#idea-station-root [data-idea-client]').value,'other');
+ assert.equal(doc.querySelector('#workspace-navigation [aria-current]').dataset.page,'clients');
+ const title=doc.querySelector('#idea-station-root [name="title"]');title.value='Unsaved hook';title.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+ assert.equal(run(`showPage('clients')`),false);assert.equal(title.value,'Unsaved hook');
+ context.confirm=()=>true;run(`showPage('clients');showPage('client-ideas',{clientId:'other'});`);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(doc.querySelector('#idea-station-root [name="title"]').value,'');
  dom.window.close();
 });
 

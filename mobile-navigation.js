@@ -36,8 +36,14 @@ export function createMobileNavigation(document, view = document.defaultView) {
     background.filter(Boolean).forEach((element) => element.setAttribute('inert', ''));
     sidebar.querySelector('[data-mobile-nav-close]').focus({ preventScroll: true });
   }
-  const focusable = () => [...sidebar.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),[tabindex="0"]')]
-    .filter((element) => !element.closest('[hidden]') && view.getComputedStyle(element).display !== 'none');
+  const focusable = () => [...sidebar.querySelectorAll('summary,button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),[tabindex="0"]')]
+    .filter((element) => {
+      for(let parent=element;parent&&parent!==sidebar;parent=parent.parentElement) {
+        if(parent.hidden||view.getComputedStyle(parent).display==='none')return false;
+        if(parent.tagName==='DETAILS'&&!parent.open&&!parent.querySelector('summary')?.contains(element))return false;
+      }
+      return true;
+    });
   document.addEventListener('keydown', (event) => {
     if (!open) return;
     if (event.key === 'Escape') { event.preventDefault(); close(); }

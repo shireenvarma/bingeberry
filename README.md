@@ -8,12 +8,13 @@ This dashboard now uses Supabase for:
 - clients, projects, timelines, and task assignment
 - shared workspace documents for goals, recurring templates, checklist state, and settings
 - recurring task generation with daily, weekly, and monthly repeat rules
+- brand calendars, content drafts, and recorded approvals for agency staff
 
 ## Setup
 
 1. Create a Supabase project.
 2. In the Supabase SQL editor, run [`supabase/schema.sql`](/Users/sanchit/IdeaProjects/bingeberry/supabase/schema.sql).
-   For a new installation, then run all SQL files in `supabase/migrations/` in filename order.
+   For a new installation, then run the migrations in the order under **Staff-Only Studio Release**.
    For an existing installation, run only migrations that have not been applied; do not rerun the base schema.
 3. Copy [`supabase/config.example.js`](/Users/sanchit/IdeaProjects/bingeberry/supabase/config.example.js) to [`supabase/config.js`](/Users/sanchit/IdeaProjects/bingeberry/supabase/config.js) and fill in your project URL and anon key.
 4. Start the local server from the repo root with `npm start`.
@@ -27,7 +28,7 @@ For the deployed app, configure Supabase Dashboard → Authentication → URL Co
 - Site URL: `https://shireenvarma.github.io/bingeberry/`
 - Redirect URL: `https://shireenvarma.github.io/bingeberry/`
 
-New teammates must use **Create an account**, then confirm their email. An administrator must then approve their workspace access from Team Members. The confirmation dialog supports resending verification emails; use **Forgot Password** only to change a password.
+New teammates must use **Create an account**, then confirm their email. An administrator must then approve their workspace access from People & access. The confirmation dialog supports resending verification emails; use **Forgot Password** only to change a password.
 
 ## Auth model
 
@@ -61,7 +62,7 @@ without waiting for pixel-level instructions. Preserve BingeBerry's visual ident
 ## Operational Notes
 
 - Install test dependencies with `npm ci`, then run `npm test`.
-- Existing accounts remain approved. New verified accounts need approval by an admin under Team Members → Edit → Approved workspace access.
+- Existing accounts remain approved. New verified accounts need approval by an admin under People & access > Edit > Approved workspace access.
 - Shared task visibility applies to approved members of this single agency workspace. Separate agencies must use separate Supabase projects until workspace isolation is implemented.
 - Financial values and business goals are available only to admins and people granted goals access. Only admins can change financial values or delete brands.
 - Shared edits use conflict detection; a stale edit asks the user to refresh instead of overwriting a teammate's work.
@@ -107,6 +108,129 @@ After migration and deployment, test with an admin, manager, approved team membe
 - No archive view or manual cleanup is needed. The legacy `archived_at` database column is retained for compatibility but does not exempt a task from deletion. Deletion removes task briefs and reference links, not external Pinterest/Drive content. No social publishing, client-sharing, or approval automation is added by this Board update.
 - The detail panel is a separate native-dialog UI module with mobile styling, focus restoration, draft protection, and optimistic conflict detection.
 
+## Unified Navigation
+
+The sidebar groups existing routes under Work and Tools, with a single Clients
+entry, People & access and Settings. Tasks expands to saved All/Today/This Week/This Month/
+Overdue/High Priority views. These reuse the same table, Board, filters, ordering,
+and detail panel. This Week means Monday-Sunday in local calendar time; the legacy
+Weekly Planner and Monthly Planner remain available under Planning. Recurring
+Work is kept separate from calendar date filters. Group expansion is remembered
+per user; client names are no longer appended to an unbounded sidebar list.
+Reloading the same tab restores the active page for the signed-in account,
+including the saved task view or Studio brand, month and view. It does not
+reopen drawers or restore unsaved forms.
+
+Open **Clients** and select a brand name to go straight to its Studio calendar.
+Use **Idea Station** on the brand card to capture ideas separately. Contact
+details, brand guidelines, folders and project settings still live on the brand
+record. None of this requires client accounts.
+
+## Staff-Only Studio Release
+
+Client onboarding, Shared updates and the client portal are paused. Only
+approved staff enter the app, and the role editor no longer offers Client.
+Applying `20261125_internal_studio.sql` in Supabase disables old portal and
+onboarding browser access too, including existing client sessions. It preserves
+Auth users, legacy client roles, access records, and content history without
+promoting users to staff or starting any new login-deletion deadlines.
+Previously downloaded content and third-party link permissions are unaffected.
+
+Apply migrations in this order, skipping ones already installed:
+
+1. Apply migrations dated before November 23, 2026, in filename order.
+2. `20261123_client_onboarding.sql`, then `20261123_client_portal.sql`. These are
+   historical schema prerequisites, not enabled product features.
+3. `20261123_account_offboarding.sql`, then `20261123_removed_login_retention.sql`.
+4. `20261123_idea_station.sql`, then `20261123_idea_station_references.sql`.
+5. `20261123_studio.sql`, then `20261125_internal_studio.sql`, then `20261125_studio_grid_editing.sql`, then `20261125_studio_grid_swaps.sql`.
+6. `20261125_workspace_release_safety.sql`, then `20261125_workspace_storage_cleanup.sql`.
+
+If Studio swaps are already installed, only step 6 is new for this update.
+Grid moves and deletion require `20261125_studio_grid_editing.sql`; swapping
+two posts also requires `20261125_studio_grid_swaps.sql`. Do not rerun earlier
+migrations afterward.
+The local development server uses the configured Supabase project. Use a test
+brand or a separate project when making changes. Automated tests use isolated
+fixtures and do not modify the live database.
+
+**Export Work data (JSON)** includes tasks, clients, Idea Station, and other
+Work data. It is not a restorable workspace backup: Studio records and artwork
+and archived client records are excluded. Workspace reset is disabled. Before
+deploying, take a [database backup](https://supabase.com/docs/guides/platform/backups)
+and back up the `studio-artwork` bucket separately if it already exists.
+
+### Enable Studio Artwork Cleanup
+
+The cleanup migration only queues files. Turn on the worker to remove unused
+files after a 24-hour grace period. It cleans up replaced artwork and artwork
+from permanently deleted records. Artwork referenced by active or archived
+posts is retained. Previously orphaned Studio uploads older than a day are
+also queued.
+
+1. In **Edge Functions > Secrets**, set `STUDIO_CLEANUP_CRON_SECRET` to a strong random value (for example, generate it with `openssl rand -hex 32`). Keep it out of the repo.
+2. From the repo root, run `npx supabase login` if needed, then `npx supabase functions deploy studio-artwork-cleanup --project-ref YOUR_PROJECT_REF --no-verify-jwt --use-api`. The worker checks the scheduler secret itself.
+3. In Supabase **Vault**, add `bingeberry_studio_cleanup_url` with the value `https://YOUR_PROJECT_REF.supabase.co/functions/v1/studio-artwork-cleanup` and `bingeberry_studio_cleanup_token` with the exact secret from step 1.
+4. In SQL Editor, run [`supabase/schedule-studio-artwork-cleanup.sql`](supabase/schedule-studio-artwork-cleanup.sql) after both migrations and the function deployment. In **Integrations > Cron**, check that `bingeberry-studio-artwork-cleanup` is active; check its HTTP results in the Edge Function logs.
+
+## Purpose And Offboarding
+
+Keep these responsibilities separate without duplicating everyday work:
+
+- **Tasks:** who is doing what, due dates, progress and workload. Internal only.
+- **Studio:** what is planned for each brand, which drafts are ready to send, and
+  the response the team recorded from the client. Sharing happens outside Studio.
+
+After the existing onboarding and portal migrations, apply
+`supabase/migrations/20261123_account_offboarding.sql` if not already applied,
+then `supabase/migrations/20261123_removed_login_retention.sql`. Do not rerun
+older migrations afterward. Installing retention does not delete any accounts.
+
+**People & access:** The searchable directory contains staff only.
+Removed accounts are hidden from the current list and from new task assignment
+and workload controls. Admins can choose Remove access on another person; the
+operation atomically disables approval/reminders, records `profiles.removed_at`,
+and removes staff client assignments. Existing tasks, ownership, and Auth
+accounts initially remain. Reassign open work and repeating templates separately;
+existing assignee history is not silently rewritten. Self-removal and stale-version
+removal are rejected by the server, not just hidden by the UI. Retained historical
+owners remain available in task filters with a removed label.
+Existing task/template editors retain a removed assignee until explicitly changed,
+while new assignment controls exclude removed people.
+
+Within 30 days, restore the person via **Removed > Review access** and explicitly
+approve/save. Select any needed client assignments again. Restoration cancels
+the cleanup deadline. Accounts already removed when the new migration runs get a
+fresh 30 days without changing their original removal date.
+
+After the deadline, the next hourly `bingeberry-purge-removed-logins` job deletes
+the Supabase Auth login only. The historical profile, tasks and client history
+remain; the profile email is cleared so the same email can register a new account
+without inheriting any old access. The existing completed-task retention is unchanged.
+The job runs without a browser open. If a database dependency or lock blocks a
+deletion, the login stays disabled and the job defers the retry for 24 hours.
+Check the job in Supabase **Integrations > Cron**. Do not delete these Auth users
+directly from the Auth dashboard: the profile foreign key intentionally prevents
+that outside of the guarded cleanup.
+
+**Local checks:** `node --test tests/removed-login-retention.test.mjs` uses a
+disposable database to test expiration immediately. To check the live-backed UI
+after installing the migration, run `npm start`, remove access for a disposable
+test user in **People & access**, then select **Removed** to check the restore
+deadline. Try signing in as that user in an incognito window to verify access is
+denied. Restore the test user before the deadline, and check they return to the
+current list. Do not backdate records or invoke the purge against the live database
+to simulate the 30 days.
+
+**Delete a client record:** Clients > Edit > Delete client is a different,
+permanent operation with confirmation. It deletes the brand, its original brief,
+Idea Station entries, Studio plans and feedback, archived onboarding and sharing
+records, and tasks exclusive to that brand. Tasks
+shared with other brands keep those brands and are not cascaded away. Recurring
+templates are removed or updated so they do not recreate work for a deleted brand.
+Contact login accounts are not deleted. New/stale task writes cannot reference
+a removed brand. Use test clients only when validating this destructive operation.
+
 ## Mobile Layout
 
 Phone-specific styles live in `mobile.css`, loaded only at widths up to 640px.
@@ -126,22 +250,87 @@ Google Chrome must be installed; alternatively install Playwright Chromium with
 `npx playwright install chromium` and run `BROWSER_CHANNEL=chromium npm run test:mobile`.
 The mobile update adds no database migration and does not change task retention.
 
-## Next Product Phase: Social Planner (Proposal)
+## Work and Studio
 
-The next feature to design is an agency social-content calendar, before task comments,
-attachments, or richer editors. This section records direction, not implemented functionality.
+Use **Work** to manage tasks and people and **Studio** to plan content. Both use
+the same sign-in and client list. Work restores the last page when you switch
+back. The sidebar appearance button switches between light and dark themes on
+this browser.
 
-- Use month/week calendar views plus an unscheduled-ideas list; filter by brand, channel, owner, and review status. Clicking a card opens a content detail panel.
-- A content item should have an idea/title, brief, copy, references, concept images, intended publish time and timezone, and a review state. Internal tasks can link to content items, but content must be stored separately: the task cleanup policy must never delete approved posts, client feedback, or approval history.
-- Provide a client review view through a revocable, scoped share link. It must expose only selected content for that client, never employee task APIs or the whole agency workspace. Decide whether comments require email verification before implementation.
-- Separate internal notes from client-visible feedback. Model approvals against a content revision so later copy/image edits invalidate approval rather than silently publishing changed work.
+### Using Idea Station
+
+Apply `supabase/migrations/20261123_idea_station.sql` after the existing client
+onboarding and portal migrations. Then apply `supabase/migrations/20261123_idea_station_references.sql`.
+If Idea Station is already installed, run only the references migration before
+pushing the frontend. The Clients dropdown itself needs no migration.
+
+Use **Idea Station** on a brand's card in **Clients** to capture a title or hook, with optional
+notes and up to ten reference links. Separate links with commas, for example
+`https://pin.it/abc, https://pin.it/xyz`. Saved links open individually and existing
+single links are preserved. New ideas are private, unscheduled drafts.
+Assigned teammates can view the client's ideas and edit/delete their own; admins
+and assigned managers can manage the full list within their scope. Ideas never
+appear in Studio. Idea Station is an internal scratchpad.
+
+Admins can download ideas and references from **Settings > Data Management >
+Export Work data (JSON)**. Ideas are listed under `ideas`, with their client IDs.
+This is not a full database backup or a restore tool. Deleting a client also
+permanently deletes its ideas; export first if you want to keep a copy.
+
+For a manual smoke test after the migration, use a test client, save and edit a
+draft, then verify an assigned teammate can see it and an unassigned teammate cannot.
+`node --test tests/idea-station.test.mjs` exercises permission
+checks and editing without using the live database.
+
+### Using Studio
+
+Apply the Studio migrations in the release order above. They create content
+tables, a private artwork bucket and the internal approval and grid workflows. Skip the superseded
+`20261123_content_calendar.sql`; if previously applied, its data is retained but
+never imported to Studio.
+
+In **Studio**, select a brand and use **New content** or a date in the calendar.
+Add an Instagram post or story, a planned date, caption, and artwork (one JPG,
+PNG or WebP up to 6 MB).
+
+**Instagram grid** shows the selected brand and month's feed posts, latest
+planned date first, nine at a time. Stories stay on the calendar. Choose an empty
+**Add post** tile to open the drawer with artwork ready to attach; set a planned
+date before saving. Choose a filled tile or its calendar event to open the same
+post, not a copy. A tile is a shortcut, not a fixed position: changing the
+planned date changes where the post appears. Use the grid arrows when more than
+nine posts are planned. An assigned colleague can view the plan and edit their
+own items; admins and assigned managers can manage the brand's items.
+
+Drag anywhere on an editable post tile (press and hold on touch) onto another
+editable post. Both posts trade grid positions and planned dates in one update.
+Drop onto an empty tile to pick a new date for only that post. With a keyboard,
+focus a post, press M, and select a tile. Swapping different dates returns both
+posts to Draft; swapping posts on the same day does not reset approvals.
+**Delete from plan** in the drawer hides an unposted item from both views while
+keeping its history. Posted items stay locked, and nothing is removed externally.
+
+1. The creator submits a draft for **Internal review**. An admin or a manager
+   assigned to that brand approves it or requests changes.
+2. Once **Ready to send**, staff share the existing PDF or Drive link through
+   WhatsApp as usual, then **Mark as sent** and optionally attach that link.
+3. Staff record the client's response. **Client approved** is separate from
+   internal sign-off. After manually publishing, staff **Mark as posted**.
+
+Edits to unposted content create a new revision and return it to Draft. The
+history retains who recorded the internal decision and client reply on each
+revision. Studio does not send messages, create share links, or publish posts.
+Try the full cycle with a test brand and staff account before deploying.
+
+### Later Content Workflow
+
+- Add a cross-brand publishing queue when teams need to track upcoming and blocked posts across clients.
+- Before public release, add full Studio backup and restore verification.
+- Evaluate PDF review packets and copy-ready approval messages after validating the staff workflow.
 - Future publishing should be a separate server-side integration and job queue, with per-brand social accounts, protected credentials, retries, and provider capability checks. Calendar dates and client approval must not themselves trigger publication.
 
-Reference patterns: [Notion calendar database views](https://www.notion.com/help/calendars)
-and [Notion sharing and permissions](https://www.notion.com/help/sharing-and-permissions).
 Future Instagram integration should use [Meta's official Instagram API documentation](https://www.postman.com/meta/instagram/documentation/6yqw8pt/instagram-api).
 
-- `resetData()` clears workspace data but keeps user accounts.
 - Team members can add tasks for themselves and update progress on their own tasks.
 - Admins and managers can create and assign tasks, manage recurring templates, and reorder clients.
 - Project timelines automatically create and update synced tasks for project-type clients.

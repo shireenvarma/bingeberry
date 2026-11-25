@@ -278,11 +278,25 @@ button,input,select,textarea{font-family:inherit;font-size:inherit;}
 
 /* ─── CLIENTS PAGE ────────────────────────── */
 .clients-grid { display:grid;grid-template-columns:repeat(2,1fr);gap:16px; }
+.client-directory-tools { display:flex;align-items:flex-end;flex-wrap:wrap;gap:12px 20px;margin-bottom:20px; }
+.client-directory-actions { display:flex;gap:8px;flex-wrap:wrap; }
+.client-directory-tools[hidden] { display:none; }
+.client-directory-filter { display:grid;gap:6px;min-width:0;width:min(100%,300px);font-size:12px;color:var(--muted); }
+.client-directory-count { font-size:12px;color:var(--muted);padding-bottom:10px; }
+.client-directory-empty { padding:24px; }
+.client-directory-empty p { color:var(--muted);margin:8px 0 16px; }
 .client-card { background:var(--s1);border:1px solid var(--border);border-radius:var(--r);overflow:hidden; }
 .client-card-head { padding:16px;border-bottom:1px solid var(--border);display:flex;align-items:flex-start;gap:12px; }
 .client-color-bar { width:4px;height:40px;border-radius:4px;flex-shrink:0;margin-top:2px; }
-.client-info { flex:1; }
-.client-name { font-family:'Syne',sans-serif;font-size:16px;font-weight:700;letter-spacing:-0.02em; }
+.client-info { flex:1;min-width:0; }
+.client-name {
+  max-width:100%;min-height:28px;padding:0;border:0;background:transparent;color:var(--lime);
+  font:700 16px 'Syne',sans-serif;letter-spacing:-0.02em;text-align:start;overflow-wrap:anywhere;
+  text-decoration:underline;text-decoration-color:var(--border2);text-underline-offset:.18em;cursor:pointer;
+}
+.client-name:hover { text-decoration-color:currentColor; }
+.client-name:focus-visible { outline:2px solid var(--lime);outline-offset:2px;border-radius:3px; }
+@media(pointer:coarse) { .client-name { min-height:44px; } }
 .client-type-badge { font-size:10px;font-family:'DM Mono',monospace;color:var(--muted);margin-top:2px; }
 .client-card-actions { display:flex;gap:6px; }
 .client-card-body { padding:14px 16px; }
@@ -407,7 +421,11 @@ textarea.form-control { resize:vertical;min-height:70px; }
   .users-grid{grid-template-columns:1fr;}
 }
 </style>
+<link rel="stylesheet" href="./navigation/workspace.css">
+<link rel="stylesheet" href="./features/clients/ideas/ideas.css">
+<link rel="stylesheet" href="./features/access/access.css">
 <link rel="stylesheet" href="./mobile.css" media="(max-width: 640px)">
+<link rel="stylesheet" href="./features/studio/studio.css">
 </head>
 <body>
 
@@ -416,7 +434,7 @@ textarea.form-control { resize:vertical;min-height:70px; }
   <div class="auth-box">
     <div class="auth-logo">
       <img class="auth-logo-mark" src="./assets/bingeberry-logo.png" alt="BingeBerry logo">
-      <div class="sub">Workspace Access</div>
+      <div class="sub">Agency Staff Workspace</div>
     </div>
     <div class="auth-error" id="auth-err"></div>
     <div id="auth-signup-fields" style="display:none;">
@@ -486,36 +504,48 @@ textarea.form-control { resize:vertical;min-height:70px; }
     <!-- Sidebar -->
     <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
       <div class="mobile-nav-header" style="display:none"><span>Workspace</span><button type="button" class="btn btn-ghost btn-icon" data-mobile-nav-close aria-label="Close navigation">&times;</button></div>
-      <div class="nav-section">
-        <button class="nav-section-label clickable" onclick="showPage('dashboard')">Overview</button>
-        <button class="nav-item active" onclick="showPage('dashboard')"><span class="nav-dot" style="background:var(--lime)"></span>Dashboard</button>
-        <button class="nav-item" onclick="showPage('week')"><span class="nav-dot" style="background:var(--blue)"></span>This Week</button>
-        <button class="nav-item" onclick="showPage('month')"><span class="nav-dot" style="background:var(--green)"></span>This Month</button>
-        <button class="nav-item" onclick="showPage('monthly')"><span class="nav-dot" style="background:var(--amber)"></span>Monthly Checklist</button>
-        <button class="nav-item" id="nav-goals-item" onclick="showPage('goals')"><span class="nav-dot" style="background:var(--lime)"></span>Business Goals</button>
-        <button class="nav-item" id="nav-guidelines-item" onclick="showPage('guidelines')"><span class="nav-dot" style="background:var(--pink)"></span>Brand Guidelines</button>
-        <button class="nav-item" onclick="showPage('focus')"><span class="nav-dot" style="background:var(--amber)"></span>Focus Timer</button>
-        <button class="nav-item" onclick="showPage('calendar')"><span class="nav-dot" style="background:var(--green)"></span>Calendar</button>
-      </div>
-      <div class="nav-section">
-        <button class="nav-section-label clickable" onclick="showPage('tasks');setFilter('client','All')">Work</button>
-        <button class="nav-item" onclick="showPage('tasks');setFilter('client','All')"><span class="nav-dot" style="background:var(--muted)"></span>All Tasks<span class="nav-count" id="nc-all">0</span></button>
-        <button class="nav-item" id="nav-overdue" onclick="showPage('tasks');setFilter('status','overdue')"><span class="nav-dot" style="background:var(--coral)"></span>Overdue<span class="nav-count alert" id="nc-overdue" style="display:none">0</span></button>
-        <button class="nav-item" onclick="showPage('tasks');setFilter('type','Retainer')"><span class="nav-dot" style="background:var(--blue)"></span>Retainers</button>
-        <button class="nav-item" onclick="showPage('tasks');setFilter('type','Adhoc')"><span class="nav-dot" style="background:var(--amber)"></span>Adhoc</button>
-        <button class="nav-item" onclick="showPage('tasks');setFilter('type','Branding')"><span class="nav-dot" style="background:var(--purple)"></span>Branding Projects</button>
-      </div>
-      <div class="nav-section" id="nav-clients-section">
-        <button class="nav-section-label clickable" onclick="showPage('clients')">Clients</button>
-        <div id="nav-client-list"></div>
-      </div>
-      <div class="nav-section" id="nav-admin-section">
-        <button class="nav-section-label clickable" onclick="showPage('settings')">Admin</button>
-        <button class="nav-item" onclick="showPage('clients')"><span class="nav-dot" style="background:var(--purple)"></span>Manage Clients</button>
-        <button class="nav-item" onclick="showPage('team')"><span class="nav-dot" style="background:var(--pink)"></span>Team Members</button>
-        <button class="nav-item" onclick="showPage('recurring')"><span class="nav-dot" style="background:var(--green)"></span>Recurring Tasks</button>
-        <button class="nav-item" onclick="showPage('settings')"><span class="nav-dot" style="background:var(--muted)"></span>Settings</button>
-      </div>
+      <nav id="workspace-navigation" aria-label="Workspace sections">
+        <div class="workspace-mode" aria-label="Workspace mode">
+          <button type="button" data-workspace-area="work" aria-pressed="true">Work</button>
+          <button type="button" data-workspace-area="studio" aria-pressed="false">Studio</button>
+        </div>
+        <div class="nav-workspace-work">
+        <button class="nav-item" data-page="dashboard">Overview</button>
+        <details class="nav-group" data-nav-group="work" data-default-open="true" open>
+          <summary>Work</summary>
+          <button class="nav-item" data-page="mywork">My Work</button>
+          <details class="nav-group nav-subgroup" data-nav-group="tasks" data-default-open="true" open>
+            <summary>Tasks</summary>
+            <button class="nav-item" data-page="tasks" data-task-view="all">All Tasks<span class="nav-count" id="nc-all">0</span></button>
+            <button class="nav-item" data-page="tasks" data-task-view="today">Today</button>
+            <button class="nav-item" data-page="tasks" data-task-view="week">This Week</button>
+            <button class="nav-item" data-page="tasks" data-task-view="month">This Month</button>
+            <button class="nav-item" id="nav-overdue" data-page="tasks" data-task-view="overdue">Overdue<span class="nav-count alert" id="nc-overdue" style="display:none">0</span></button>
+            <button class="nav-item" data-page="tasks" data-task-view="priority">High Priority</button>
+          </details>
+          <details class="nav-group nav-subgroup" data-nav-group="planning">
+            <summary>Planning</summary>
+            <button class="nav-item" data-page="week">Weekly Planner</button>
+            <button class="nav-item" data-page="month">Monthly Planner</button>
+            <button class="nav-item" data-page="monthly">Monthly Checklist</button>
+          </details>
+          <button class="nav-item" data-page="recurring">Recurring Work</button>
+          <button class="nav-item" id="nav-goals-item" data-page="goals">Business Goals</button>
+        </details>
+        <button class="nav-item" data-page="clients">Clients</button>
+        <details class="nav-group" data-nav-group="tools">
+          <summary>Tools</summary>
+          <button class="nav-item" data-page="focus">Focus Timer</button>
+          <button class="nav-item" data-page="calendar">Calendar Connection</button>
+        </details>
+        </div>
+        <div class="studio-sidebar"><strong>Content planning</strong>Plan posts and stories, preview the feed, and get approvals.</div>
+        <div class="nav-workspace-footer">
+          <button class="nav-item" data-page="team">People &amp; access</button>
+          <button class="nav-item" data-page="settings">Settings</button>
+          <button class="nav-item theme-choice" type="button" data-theme-toggle>Dark mode</button>
+        </div>
+      </nav>
     </aside>
     <button type="button" id="mobile-nav-backdrop" style="display:none" hidden aria-hidden="true" tabindex="-1"></button>
 
@@ -624,14 +654,28 @@ textarea.form-control { resize:vertical;min-height:70px; }
 
       <!-- ── CLIENTS ── -->
       <div class="page" id="page-clients">
-        <div class="page-header"><h2>Clients & Projects</h2><button class="btn btn-primary" onclick="openClientModal()">+ Add Client</button></div>
+        <div class="page-header"><h2>Clients</h2><div class="client-directory-actions"><button class="btn btn-ghost" type="button" onclick="showPage('guidelines')">Brand guidelines</button><button class="btn btn-primary" onclick="openClientModal()">+ Add Client</button></div></div>
+        <div class="client-directory-tools" id="client-directory-tools" hidden>
+          <label class="client-directory-filter">Filter by client<select class="form-control" id="client-directory-filter"></select></label>
+          <span class="client-directory-count" id="client-directory-count" role="status"></span>
+        </div>
+        <div class="card client-directory-empty" id="client-directory-empty" hidden>
+          <h3 id="client-directory-empty-title">No clients to display</h3>
+          <p id="client-directory-empty-hint"></p>
+          <button class="btn btn-ghost" type="button" onclick="refreshWorkspaceFromUI()">Refresh clients</button>
+        </div>
         <div class="clients-grid" id="clients-grid"></div>
       </div>
+      <div class="page" id="page-client-ideas">
+        <div class="page-header"><h2>Idea Station</h2><button class="btn btn-ghost" type="button" onclick="showPage('clients')">Back to clients</button></div>
+        <div id="idea-station-root"></div>
+      </div>
+      <div class="page" id="page-studio"><div id="studio-root"></div></div>
 
       <!-- ── TEAM ── -->
       <div class="page" id="page-team">
-        <div class="page-header"><h2>Team Members</h2><button class="btn btn-primary" onclick="refreshWorkspaceFromUI()">Refresh</button></div>
-        <div class="users-grid" id="users-grid"></div>
+        <div class="page-header"><h2>People &amp; access</h2><button class="btn btn-ghost" onclick="refreshWorkspaceFromUI()">Refresh</button></div>
+        <div id="users-grid"></div>
       </div>
 
       <!-- ── RECURRING ── -->
@@ -662,9 +706,9 @@ textarea.form-control { resize:vertical;min-height:70px; }
         <div class="card" style="margin-top:16px;" data-admin-only="true">
           <div style="font-size:13px;font-weight:600;margin-bottom:14px;">🗑️ Data Management</div>
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
-            <button class="btn btn-ghost btn-sm" onclick="exportData()">Export All Data (JSON)</button>
-            <button class="btn btn-danger btn-sm" onclick="resetData()">Reset to Defaults</button>
+            <button class="btn btn-ghost btn-sm" type="button" id="export-workspace" aria-describedby="work-export-note" onclick="exportData()">Export Work data (JSON)</button>
           </div>
+          <p class="form-hint" id="work-export-note">Includes Work data and Idea Station. Excludes Studio plans, approvals, artwork, and archived client records. This is not a full backup.</p>
         </div>
       </div>
 
@@ -882,6 +926,7 @@ textarea.form-control { resize:vertical;min-height:70px; }
     </div>
     <div class="modal-footer">
       <button class="btn btn-ghost" onclick="closeModal('client-modal')">Cancel</button>
+      <button class="btn btn-danger" type="button" id="delete-client-record" hidden onclick="deleteClient(document.getElementById('edit-client-id').value)">Delete client</button>
       <button class="btn btn-primary" onclick="saveClient()">Save Client</button>
     </div>
   </div>

@@ -1,0 +1,179 @@
+import {escapeTaskText as e} from '../../task-content.js';
+import {safeUrl} from '../../app-utils.js';
+import {calendarMonth,FEED_PAGE_SIZE,planningDateLabel,shiftMonth} from './model.js';
+
+export const STATUS={
+  draft:'Draft',in_review:'Internal review',changes_requested:'Changes requested',ready_to_send:'Ready to send',
+  awaiting_client:'Awaiting client',approved:'Client approved',posted:'Posted',
+};
+const activityLabels={
+  ...STATUS,submitted_internal:'Submitted for internal review',approved_internal:'Approved internally',
+  sent_to_client:'Sent to client',client_changes_recorded:'Client changes recorded',client_approval_recorded:'Client approval recorded',
+  marked_posted:'Marked as posted',rescheduled:'Rescheduled',
+};
+const kindName=kind=>kind==='story'?'Story':'Post';
+const calendarIcon='<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="5" width="14" height="12" rx="2"/><path d="M3 9h14M7 3v4m6-4v4"/></svg>';
+const feedIcon='<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M3 10h14M10 3v14"/></svg>';
+const mark=(className,contents)=>`<span class="${className}">${contents}</span>`;
+const art=(image,kind)=>image && safeUrl(image)!=='#'
+  ?`<img src="${safeUrl(image)}" alt="" loading="lazy" draggable="false">`
+  :`<span class="studio-artwork-empty">${kindName(kind)}<small>No artwork yet</small></span>`;
+const statusPill=status=>`<span class="studio-status studio-status-${e(status)}">${STATUS[status] || 'Draft'}</span>`;
+
+function feedGrid(rows,images,canMove) {
+  const tiles=Array.from({length:FEED_PAGE_SIZE},(_,i)=>{
+    const row=rows[i];
+    if(!row) return `<button class="studio-feed-tile studio-feed-add" type="button" data-studio-feed-tile="" data-studio-grid-add="${i+1}" aria-label="Add post, tile ${i+1}">
+      <span class="studio-feed-plus" aria-hidden="true">+</span><span>Add post</span>
+    </button>`;
+    return `<button class="studio-feed-tile" type="button" data-studio-feed-tile="${e(row.id)}"
+      data-studio-open="${e(row.id)}" aria-label="Post: ${e(row.title)}" aria-describedby="studio-tile-state-${i}"${canMove(row)?' data-studio-movable aria-keyshortcuts="M"':''}>
+      ${art(images[row.artwork],row.kind)}
+      <span class="studio-feed-caption"><i class="studio-dot" data-stage="${e(row.status)}" aria-hidden="true"></i><span>${e(row.title)}</span></span>
+      <span class="sr-only" id="studio-tile-state-${i}">${STATUS[row.status] || 'Draft'} &middot; ${planningDateLabel(row.planned_on)}</span>
+    </button>`;
+  }).join('');
+  return `<div class="studio-feed" role="group" aria-label="Feed post tiles"${rows.some(canMove)?' aria-describedby="studio-feed-instructions"':''}>${tiles}</div>`;
+}
+
+export function studioWorkspace({clients,clientId,canReview,canEdit,view,month,today,rows,images,loading,error,
+  gridPage=0,hasMore=false,gridEditing=false,gridNotice='',moving=false}) {
+  const client=clients.find(item=>item.id===clientId);
+  if (!client) return '<section class="studio-empty"><h3>No brands in Studio</h3><p>Add a client in Work or ask an admin to assign you to a client.</p></section>';
+  const canMove=row=>gridEditing && !moving && row.status!=='posted' && canEdit(row);
+  const {label,days,prefix,suffix}=calendarMonth(month);
+  const listByDay=new Map();
+  if(view==='calendar') {
+    for (const row of rows) {
+      if(!listByDay.has(row.planned_on))listByDay.set(row.planned_on,[]);
+      listByDay.get(row.planned_on).push(row);
+    }
+  }
+  const entry=row=>`<button class="studio-event studio-event-${e(row.kind)}" type="button" data-studio-open="${e(row.id)}" aria-label="${kindName(row.kind)}: ${e(row.title)}">
+    <i class="studio-dot" data-stage="${e(row.status)}"></i><span>${e(row.title)}</span><small>${kindName(row.kind)}</small>
+  </button>`;
+  return `<div class="studio-header">
+    <div><p class="studio-kicker">Creative workspace</p><h1>Content studio</h1></div>
+    <button class="studio-primary" type="button" data-studio-action="new">+ New content</button>
+  </div>
+  <div class="studio-toolbar">
+    ${clients.length>1?`<label class="studio-brand-control"><span>Brand</span><select aria-label="Brand" data-studio-client>${clients.map(item=>`<option value="${e(item.id)}"${item.id===clientId?' selected':''}>${e(item.name)}</option>`).join('')}</select></label>`:
+      `<div class="studio-brand"><span>${e(client.name.trim().slice(0,1).toUpperCase())}</span><strong>${e(client.name)}</strong></div>`}
+    <div class="studio-segment" aria-label="Content view">
+      ${canReview?`<button type="button" data-studio-view="review" aria-pressed="${view==='review'}">Internal review</button>`:''}
+      <button type="button" data-studio-view="calendar" aria-pressed="${view==='calendar'}">${calendarIcon} Calendar</button>
+      <button type="button" data-studio-view="feed" aria-pressed="${view==='feed'}">${feedIcon} Instagram grid</button>
+    </div>
+  </div>
+  <section class="studio-surface" aria-busy="${loading || moving}" aria-label="${view==='feed'?'Instagram feed preview':view==='review'?'Review queue':'Content calendar'}">
+    <header class="studio-surface-head">
+      <div><h2>${view==='feed'?'Planned Instagram grid':view==='review'?'Waiting for internal review':label}</h2><p>${view==='feed'?`${label} &middot; Feed posts, latest planned date first`:view==='review'?'Approve drafts before they go to clients':'Posts and stories by planned date'}</p></div>
+      <div class="studio-controls">
+        ${view!=='review'?`<button type="button" class="studio-quiet" data-studio-action="prev" aria-label="Previous month"${shiftMonth(month,-1)?'':' disabled'}>&lsaquo;</button>
+        <button type="button" class="studio-quiet" data-studio-action="today">Today</button>
+        <button type="button" class="studio-quiet" data-studio-action="next" aria-label="Next month"${shiftMonth(month,1)?'':' disabled'}>&rsaquo;</button>`:''}
+        <button type="button" class="studio-quiet" data-studio-action="refresh" aria-label="Refresh content">&#x21bb;</button>
+      </div>
+    </header>
+    ${view==='feed'?`<p class="sr-only" role="status" data-studio-feed-hint></p>
+      ${rows.some(canMove)?'<p class="studio-feed-message" id="studio-feed-instructions">Drag posts to swap dates. On touch, press and hold. With a keyboard, press M and choose a tile.</p>':''}
+      ${gridNotice?`<p class="studio-feed-message" role="status">${e(gridNotice)}</p>`:''}
+      ${!loading&&!error&&!gridEditing?'<p class="studio-feed-message">To move or delete posts, apply 20261125_studio_grid_editing.sql in Supabase.</p>':''}`:''}
+    ${error?`<div class="studio-empty" role="alert"><h3>Could not load content</h3><p>${e(error)}</p></div>`:loading?
+      '<div class="studio-empty" role="status">Loading content...</div>':view==='feed'?feedGrid(rows,images,canMove):view==='review'?
+      `<div class="studio-review-list">${rows.length?rows.map(row=>`<div>${entry(row)}<time datetime="${e(row.planned_on)}">${planningDateLabel(row.planned_on)}</time></div>`).join(''):
+        '<div class="studio-empty"><h3>No drafts to review</h3><p>Drafts submitted for review appear here.</p></div>'}</div>`:
+      `<div class="studio-month">
+        ${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day=>mark('studio-weekday',day)).join('')}
+        ${mark('studio-spacer','').repeat(prefix)}
+        ${days.map(day=>`<div class="studio-day${day===today?' studio-day-today':''}">
+          <button class="studio-day-number" type="button" data-studio-date="${day}" aria-label="Plan content for ${planningDateLabel(day)}">${Number(day.slice(8))}</button>
+          ${(listByDay.get(day)||[]).map(entry).join('')}
+        </div>`).join('')}
+        ${mark('studio-spacer','').repeat(suffix)}
+      </div>
+      <div class="studio-agenda">
+        ${listByDay.size?days.filter(day=>listByDay.has(day)).map(day=>`<section><h3>${planningDateLabel(day)}</h3>${listByDay.get(day).map(entry).join('')}</section>`).join(''):
+          '<div class="studio-empty"><h3>No content this month</h3><p>Planned posts and stories appear here.</p></div>'}
+      </div>`}
+    ${view==='feed'&&!error&&(gridPage>0||hasMore)?`<div class="studio-feed-pager studio-controls" role="group" aria-label="Grid pages">
+      <button type="button" class="studio-quiet" data-studio-action="feed-prev" aria-label="Previous grid page"${gridPage>0?'':' disabled'}>&lsaquo;</button>
+      <span>Page ${gridPage+1}</span>
+      <button type="button" class="studio-quiet" data-studio-action="feed-next" aria-label="Next grid page"${hasMore?'':' disabled'}>&rsaquo;</button>
+    </div>`:''}
+  </section>`;
+}
+
+const decisionButton=(action,label,style='primary')=>`<button class="studio-${style}" type="submit" data-studio-decision="${action}">${label}</button>`;
+function workflowDecision(status,canReview,canEdit) {
+  if(status==='in_review' && canReview) return `<form data-studio-form="decision">
+    <label>Review note<textarea name="note" rows="2" maxlength="2000" placeholder="Optional for approval; required for changes"></textarea></label>
+    <div class="studio-controls">${decisionButton('approve_internal','Approve draft')}${decisionButton('request_changes','Request changes','quiet')}</div>
+  </form>`;
+  if(status==='ready_to_send' && canEdit) return `<form data-studio-form="decision">
+    <p class="studio-note">Share the draft on WhatsApp, then record it here. Studio does not send it.</p>
+    <label>Shared link (optional)<input type="url" name="note" maxlength="2000" placeholder="https://drive.google.com/..."></label>
+    <div class="studio-controls">${decisionButton('record_sent','Mark as sent')}</div>
+  </form>`;
+  if(status==='awaiting_client' && canEdit) return `<form data-studio-form="decision">
+    <label>Client response<textarea name="note" rows="2" maxlength="2000" required placeholder="Who replied, when, and what they said"></textarea></label>
+    <div class="studio-controls">${decisionButton('record_approval','Record client approval')}${decisionButton('record_changes','Record requested changes','quiet')}</div>
+  </form>`;
+  return '';
+}
+
+export function studioDrawer({detail,editing,canReview,canEdit,nameFor=()=>null,error=''}) {
+  const {post,feedback=[],image,fromGrid=false,reschedule=false}=detail||{};
+  const close='<button type="button" class="studio-quiet studio-close" data-studio-action="close" aria-label="Close content">&times;</button>';
+  const heading=editing?(reschedule?'Reschedule post':post?.version?'Edit content':fromGrid?'New post':'Plan content'):post?.title||'Content';
+  return `<header class="studio-drawer-head"><div><p class="studio-kicker">${e(post?kindName(post.kind):'Studio')}</p>
+    <h2 id="studio-drawer-title">${e(heading)}</h2></div>${close}</header>
+    <div class="studio-drawer-body">
+      <p data-studio-error role="status">${e(error)}</p>
+      ${!post?(error?'':'<p>Loading content...</p>'):editing?`<form data-studio-form="post">
+        ${reschedule?'<p class="studio-note">This tile has no date. Choose a planned date to move the post.</p>':''}
+        <label>Title<input name="title" maxlength="140" required value="${e(post.title)}" placeholder="Spring menu launch"></label>
+        <div class="studio-fields">
+          ${fromGrid?'<div class="studio-fixed-format">Format <span>Instagram post</span><input type="hidden" name="kind" value="post"></div>':
+            `<label>Format<select name="kind" aria-label="Format"><option value="post"${post.kind==='post'?' selected':''}>Instagram post</option><option value="story"${post.kind==='story'?' selected':''}>Instagram story</option></select></label>`}
+          <label>Planned date<input type="date" name="date" min="0001-01-01" max="9999-12-31" required value="${e(post.planned_on)}"></label>
+        </div>
+        <label>Artwork <small>JPG, PNG or WebP up to 6 MB</small><input type="file" name="artwork" accept="image/jpeg,image/png,image/webp"></label>
+        ${image?`<div class="studio-edit-thumb">${art(image,post.kind)}</div>`:''}
+        <label>Caption<textarea name="caption" rows="5" maxlength="5000" placeholder="Write the copy the client will review">${e(post.caption)}</textarea></label>
+        ${post.status && post.status!=='draft'?'<p class="studio-note">Saving an edit returns this item to Draft. Send it for review again when ready.</p>':''}
+        <div class="studio-controls"><button class="studio-primary" type="submit">Save draft</button>
+          ${post.version?'<button class="studio-quiet" type="button" data-studio-action="cancel">Cancel edit</button>':''}
+        </div>
+      </form>`:`
+        <div class="studio-post-meta">${statusPill(post.status)}<span>${planningDateLabel(post.planned_on)}</span></div>
+        <div class="studio-artwork${post.kind==='story'?' studio-artwork-story':''}">${art(image,post.kind)}</div>
+        ${post.caption?`<section class="studio-caption"><h3>Caption</h3><p>${e(post.caption)}</p></section>`:''}
+        ${canEdit?`<div class="studio-controls">
+          ${post.status!=='posted'?'<button class="studio-quiet" type="button" data-studio-action="edit">Edit content</button>':''}
+          ${post.status==='draft'?'<button class="studio-primary" type="button" data-studio-action="submit_review">Submit for internal review</button>':''}
+          ${post.status==='approved'?'<button class="studio-primary" type="button" data-studio-action="mark_posted">Mark as posted</button>':''}
+          ${post.status!=='posted'?'<button class="studio-quiet studio-danger" type="button" data-studio-action="archive">Delete from plan</button>':''}
+        </div>
+        ${post.status==='approved'?'<p class="studio-note">Post manually on Instagram, then mark it as posted here.</p>':''}`:''}
+        ${workflowDecision(post.status,canReview,canEdit)}
+        ${post.status!=='draft' || feedback.length?`<section class="studio-feedback">
+          <h3>Review activity</h3>
+          ${feedback.length?`<ul>${feedback.map(comment=>`<li>
+            <strong>${e(nameFor(comment.created_by) || (comment.from_client?'Client':'Studio team'))}</strong>
+            ${comment.created_at?mark('studio-action-label',e(new Date(comment.created_at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}))):''}
+            ${comment.action==='comment'?'':mark('studio-action-label',activityLabels[comment.action]||'')}
+            ${comment.creative_revision!==post.creative_revision?mark('studio-action-label','Earlier version'):''}
+            ${comment.body?(comment.action==='sent_to_client'&&safeUrl(comment.body)!=='#'
+              ?`<p><a href="${safeUrl(comment.body)}" target="_blank" rel="noopener noreferrer">Open shared draft</a></p>`:`<p>${e(comment.body)}</p>`):''}
+          </li>`).join('')}</ul>`:'<p class="studio-note">No feedback yet.</p>'}
+          ${post.status!=='draft'?`<form data-studio-form="comment">
+            <label>Feedback<textarea name="comment" rows="2" maxlength="2000" placeholder="Leave a note on this version"></textarea></label>
+            <div class="studio-controls">
+              <button class="studio-quiet" type="submit">Send comment</button>
+            </div>
+          </form>`:''}
+        </section>`:''}
+      `}
+    </div>`;
+}

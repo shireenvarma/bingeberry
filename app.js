@@ -6,6 +6,16 @@ import { renderTaskFilters } from './task-filters.js';
 import { createTaskDetails } from './task-details.js';
 import { renderTaskBoard, BOARD_STATUSES } from './task-board.js';
 import { createMobileNavigation } from './mobile-navigation.js';
+import { createWorkspaceNavigation } from './navigation/workspace-navigation.js';
+import { createWorkspaceLocation } from './navigation/workspace-location.js';
+import { matchesTaskView, TASK_VIEWS } from './navigation/task-views.js';
+import { createIdeaStation } from './features/clients/ideas/controller.js';
+import { createIdeaRepository } from './features/clients/ideas/repository.js';
+import { createStudio } from './features/studio/controller.js';
+import { createStudioRepository } from './features/studio/repository.js';
+import { bindTheme } from './navigation/theme.js';
+import { canReviewLogin, createPeopleDirectory } from './features/access/directory.js';
+import { loadAccountProfiles, removeWorkspaceAccount } from './features/access/repository.js';
 import { localDate, safeUrl, safeColor, inlineValue, fetchAll, restoreTimer } from './app-utils.js';
 
 const CONFIG = BINGEBERRY_CONFIG || {};
@@ -97,6 +107,7 @@ let DB = {
 let CURRENT_USER = null;
 let currentPage = 'dashboard';
 let activeFilters = { client: 'All', type: 'All', status: 'All', assigned: 'All' };
+let activeTaskView = 'all';
 let taskLayout = 'table';
 let taskLayoutOwner = null;
 let quickTaskDraft = { ownerId: null, fields: [] };
@@ -124,6 +135,82 @@ let newClientId = crypto.randomUUID();
 let authEpoch = 0;
 let taskDetails = null;
 let mobileNavigation = null;
+let workspaceNavigation = null;
+let clientIdeas = null;
+let studio = null;
+const workspaceLocation = createWorkspaceLocation(() => window.sessionStorage);
+let lastWorkLocation = {page:'dashboard'};
+let peopleDirectory = null;
+const privatePageTemplates = new Map([...document.querySelectorAll('#app .page')].map(page=>[page.id,page.innerHTML]));
+const privateModalTemplates = new Map([...document.querySelectorAll('.overlay')].filter(modal=>modal.id!=='signup-confirmation-modal').map(modal=>[modal.id,modal.innerHTML]));
+
+function isStaffRole(role) { return ['admin','manager','team'].includes(role); }
+function internalUsers() { return DB.users.filter(user=>isStaffRole(user.role)&&!user.removedAt); }
+function assigneeOptions(selected=[]) {
+  return DB.users.filter(user=>isStaffRole(user.role)&&(!user.removedAt||selected.includes(user.id)))
+    .map(user=>({id:user.id,label:user.name+(user.removedAt?' (removed)':'')}));
+}
+function isInternalUser() { return isStaffRole(CURRENT_USER?.role); }
+function canManageClient(id) { return Boolean(isAdmin()||(CURRENT_USER?.role==='manager'&&CURRENT_USER.clients?.includes(id))); }
+
+function getClientIdeas() {
+  clientIdeas ||= createIdeaStation({root:byId('idea-station-root'),repository:createIdeaRepository(supabase,ensureSession),
+    getContext:()=>({userId:CURRENT_USER?.id,clients:visibleClients(),canManage:canManageClient}),
+    onLocationChange:()=>{if(currentPage==='client-ideas')rememberWorkspaceLocation();},
+    confirmDiscard:()=>confirm('Discard your unsaved idea?'),
+    confirmDelete:()=>confirm('Delete this draft idea? This cannot be undone.'),
+  });
+  return clientIdeas;
+}
+
+function getStudio() {
+  studio ||= createStudio({root:byId('studio-root'),
+    repository:createStudioRepository(supabase,ensureSession),
+    getContext:()=>({userId:CURRENT_USER?.id,clients:visibleClients(),canManage:canManageClient,
+      nameFor:id=>DB.users.find(user=>user.id===id)?.name}),
+    onLocationChange:()=>{if(currentPage==='studio')rememberWorkspaceLocation();},
+  });
+  return studio;
+}
+
+function clearInternalWorkspace() {
+  clientIdeas?.dispose();clientIdeas=null;
+  studio?.dispose();studio=null;
+  lastWorkLocation={page:'dashboard'};
+  // A new session must not be blocked by the draft guards of a disposed editor.
+  currentPage='dashboard';
+  activeTaskView='all';
+  activeFilters={client:'All',type:'All',status:'All',assigned:'All'};
+  byId('main-content').scrollTop=0;
+  peopleDirectory?.reset();peopleDirectory=null;
+  taskDetails?.close(true);taskDetails=null;
+  byId('task-details')?.remove();byId('toast-container')?.replaceChildren();
+  document.querySelectorAll('.overlay.open').forEach(el=>el.classList.remove('open'));
+  privateModalTemplates.forEach((html,id)=>{byId(id).innerHTML=html;});
+  privatePageTemplates.forEach((html,id)=>{byId(id).innerHTML=html;});
+  for(const id of ['topbar-name','topbar-avatar','topbar-role'])byId(id).textContent='';
+  for(const id of ['nc-all','nc-overdue'])byId(id).textContent='0';
+  DB={users:[],clients:[],tasks:[],recurring:[],goals:[],checklist:{},checklistDef:{...DEFAULT_CHECKLIST_DEF},settings:{...EMPTY_SETTINGS}};
+  quickTaskDraft={ownerId:null,fields:[]};selectedTaskIds.clear();
+  Object.keys(documentVersions).forEach(key=>delete documentVersions[key]);
+}
+
+function syncWorkspaceNavigation() {
+  workspaceNavigation ||= createWorkspaceNavigation({document,getStorage:()=>localStorage,onPage:showPage,onTaskView:openTaskView});
+  workspaceNavigation.sync({userId:CURRENT_USER?.id,page:currentPage,taskView:activeTaskView});
+  const area=currentPage==='studio'?'studio':'work';
+  byId('app').dataset.area=area;
+  document.querySelectorAll('[data-workspace-area]').forEach(button=>{
+    button.setAttribute('aria-pressed',String(button.dataset.workspaceArea===area));
+  });
+}
+
+function openTaskView(view) {
+  if(!Object.hasOwn(TASK_VIEWS,view))return;
+  if(currentPage==='client-ideas'&&!clientIdeas?.canLeave())return;
+  activeFilters={client:'All',type:'All',status:'All',assigned:'All'};
+  showPage('tasks',{taskView:view});
+}
 
 function taskDetailContext(task) {
   if (!task) return null;
@@ -135,7 +222,7 @@ function taskDetailContext(task) {
 }
 
 function openTaskDetails(id, source) {
-  if (!CURRENT_USER) return;
+  if (!isInternalUser()) return;
   const task = DB.tasks.find((item) => item.id === id);
   if (!task) { showToast('This task is no longer available. Refresh the workspace.', 'error'); return; }
   if (!taskDetails) taskDetails = createTaskDetails({
@@ -315,7 +402,7 @@ function getUserPermissions(user) {
 }
 
 function canViewGoals() {
-  return Boolean(CURRENT_USER && getUserPermissions(CURRENT_USER).viewGoals);
+  return Boolean(isInternalUser() && getUserPermissions(CURRENT_USER).viewGoals);
 }
 
 function isAdmin() {
@@ -333,7 +420,7 @@ function visibleClients() {
 }
 
 function visibleTasks() {
-  if (!CURRENT_USER) return [];
+  if (!isInternalUser()) return [];
   return [...DB.tasks];
 }
 
@@ -354,7 +441,7 @@ function canEditTaskDetails() {
 }
 
 function canCreateTask() {
-  return Boolean(CURRENT_USER);
+  return isInternalUser();
 }
 
 function canQuickAddTask() {
@@ -843,13 +930,11 @@ async function ensureProfile(authUser) {
 }
 
 async function loadWorkspace() {
+  const epoch=authEpoch;
   refreshToday();
   const loadingSession = await ensureSession();
   const [profilesRes, assignmentsRes, clientsRes, tasksRes, docsRes, finances] = await Promise.all([
-    fetchAll(() => supabase
-      .from('profiles')
-      .select('id,email,full_name,username,role,color,calendar_url,email_reminders,permissions,approved,created_at,updated_at')
-      .order('id')),
+    loadAccountProfiles(supabase),
     fetchAll(() => supabase.from('client_assignments').select('user_id,client_id').order('user_id').order('client_id')),
     fetchAll(() => supabase.from('clients').select('id,name,type,billing_model,industry,category,color,brief,guidelines,strat_day,drive,contact,email,project_start_date,project_end_date,timeline,sort_order,updated_at').order('id')),
     fetchAll(() => supabase.from('tasks').select('*').order('id')),
@@ -863,7 +948,11 @@ async function loadWorkspace() {
   if (tasksRes.error) throw tasksRes.error;
   if (docsRes.error) throw docsRes.error;
   const currentSession = await ensureSession();
-  if (currentSession.user.id !== loadingSession.user.id) throw new Error('Account changed while loading. Please retry.');
+  if (epoch!==authEpoch||!isInternalUser()||currentSession.user.id !== loadingSession.user.id||CURRENT_USER?.id!==loadingSession.user.id) throw new Error('Account changed while loading. Please retry.');
+  const ownProfile=profilesRes.data.find(profile=>profile.id===currentSession.user.id);
+  if(!ownProfile?.approved||!isStaffRole(ownProfile.role)) {
+    const error=new Error('Your access changed. Sign in again to open the correct workspace.');error.code='ACCESS_CHANGED';throw error;
+  }
 
   const assignmentMap = new Map();
   for (const assignment of assignmentsRes.data || []) {
@@ -883,6 +972,10 @@ async function loadWorkspace() {
     emailReminders: profile.email_reminders !== false,
     permissions: profile.permissions || { viewGoals: profile.role === 'admin' },
     approved: profile.approved,
+    removedAt: profile.removed_at||null,
+    loginPurgeAt: profile.login_purge_at||null,
+    loginDeletedAt: profile.login_deleted_at||null,
+    loginRetentionEnabled: Object.hasOwn(profile,'login_purge_at'),
     updatedAt: profile.updated_at,
   }));
 
@@ -936,15 +1029,24 @@ async function loadWorkspace() {
 
 async function hydrateFromSession(authUser) {
   const epoch = ++authEpoch;
+  if(CURRENT_USER&&CURRENT_USER.id!==authUser.id) {
+    byId('app').classList.remove('active');
+    clearInternalWorkspace();
+  }
   try {
     const profile = await ensureProfile(authUser);
     if (epoch !== authEpoch) return;
-    if (profile?.approved === false) {
+    if (!isStaffRole(profile?.role)) {
       showAuthScreen();
-      setAuthMessage('Your email is verified. An administrator needs to approve your team access before you can open the workspace.', 'success');
+      setAuthMessage('This workspace is for agency staff only. Client sign-in is disabled.');
       return;
     }
-    CURRENT_USER = { id: authUser.id };
+    if (profile?.approved === false) {
+      showAuthScreen();
+      setAuthMessage('Your email is verified. An administrator needs to approve your staff account.', 'success');
+      return;
+    }
+    CURRENT_USER = { id: authUser.id, role: profile.role };
     await loadWorkspace();
     if (epoch !== authEpoch) return;
     CURRENT_USER = DB.users.find((user) => user.id === authUser.id) || null;
@@ -991,6 +1093,7 @@ function showAuthScreen() {
   }
   selectedTaskIds.clear();
   CURRENT_USER = null;
+  clearInternalWorkspace();
   byId('app').classList.remove('active');
   byId('auth-screen').style.display = 'flex';
   byId('auth-pass').value = '';
@@ -1282,9 +1385,10 @@ async function doLogout() {
 async function refreshWorkspaceFromUI({ silent = false } = {}) {
   if (silent && document.querySelector('.overlay.open')) return;
   const userId = CURRENT_USER?.id;
+  const refreshEpoch=authEpoch;
   try {
     await loadWorkspace();
-    if (!CURRENT_USER || CURRENT_USER.id !== userId || recoveringPassword) return;
+    if (refreshEpoch!==authEpoch||!CURRENT_USER || CURRENT_USER.id !== userId || recoveringPassword) return;
     // Capture after loading: the user may have navigated or edited while waiting.
     const draft = [...document.querySelectorAll('#main-task-body [id^="qa-"], #page-settings input, #focus-panel input, #focus-panel select')]
       .map((input) => [input.id, input.value]);
@@ -1297,7 +1401,9 @@ async function refreshWorkspaceFromUI({ silent = false } = {}) {
     byId('main-content').scrollTop = scrollTop;
     if (!silent) showToast('Workspace refreshed', 'success');
   } catch (error) {
+    if(refreshEpoch!==authEpoch||CURRENT_USER?.id!==userId)return;
     console.error(error);
+    if(error.code==='ACCESS_CHANGED'){showAuthScreen();setAuthMessage(error.message);return;}
     if (!silent) showToast(error.message || 'Unable to refresh workspace', 'error');
   }
 }
@@ -1328,13 +1434,37 @@ const PAGE_TITLES = {
   focus: 'Focus Timer',
   calendar: 'Calendar',
   clients: 'Clients & Projects',
-  team: 'Team Members',
+  'client-ideas': 'Idea Station',
+  studio: 'Studio',
+  team: 'People & access',
   recurring: 'Recurring Templates',
   settings: 'Settings',
   mywork: 'My Work',
 };
 
-function showPage(page) {
+const knownPage = page => typeof page === 'string' && Object.hasOwn(PAGE_TITLES,page);
+const taskViewOrDefault = view => typeof view === 'string' && Object.hasOwn(TASK_VIEWS,view) ? view : 'all';
+
+function workLocation(page, {taskView,clientId} = {}) {
+  if (page==='tasks') return {page,taskView:taskViewOrDefault(taskView)};
+  if (page==='client-ideas') return {page,clientId:typeof clientId==='string'?clientId:''};
+  return {page};
+}
+
+function currentWorkLocation() {
+  return workLocation(currentPage,{taskView:activeTaskView,clientId:clientIdeas?.clientId});
+}
+
+function rememberWorkspaceLocation() {
+  if (!isInternalUser()) return;
+  workspaceLocation.save(CURRENT_USER.id,currentPage==='studio'
+    ? {page:currentPage,studio:studio?.location,work:lastWorkLocation}
+    : currentWorkLocation());
+}
+
+function showPage(page, options = {}) {
+  if(!isInternalUser()||!knownPage(page))return false;
+  if(currentPage==='client-ideas'&&(page!=='client-ideas'||(options.clientId&&options.clientId!==clientIdeas?.clientId))&&!clientIdeas?.canLeave())return false;
   mobileNavigation?.close();
   document.querySelector('.sidebar')?.classList.remove('mobile-open');
   document.querySelector('.mobile-menu')?.setAttribute('aria-expanded','false');
@@ -1344,15 +1474,25 @@ function showPage(page) {
   if (page === 'goals' && !canViewGoals()) page = isAdmin() ? 'dashboard' : 'mywork';
   if (page === 'dashboard' && CURRENT_USER?.role === 'team') page = 'mywork';
 
+  const enteringIdeas = page === 'client-ideas' && currentPage !== page;
+  const enteringStudio = page === 'studio' && currentPage !== page;
+  if(enteringStudio) {
+    const work=options.work;
+    lastWorkLocation=knownPage(work?.page) && work.page!=='studio' ? workLocation(work.page,work) : currentWorkLocation();
+  }
   currentPage = page;
+  if(page==='tasks')activeTaskView=taskViewOrDefault(options.taskView);
   const el = byId(`page-${page}`);
   if (el) el.classList.add('active');
   byId('topbar-title').textContent = PAGE_TITLES[page] || 'Dashboard';
+  byId('topbar-month').hidden = page === 'studio';
 
-  const pageNav = [...document.querySelectorAll('.nav-item')].find((item) => item.onclick?.toString().includes(`showPage('${page}')`));
-  if (pageNav) pageNav.classList.add('active');
-
+  if(page==='client-ideas')getClientIdeas().show(options.clientId,{refresh:enteringIdeas});
+  if(page==='studio')getStudio().show(options.clientId,{refresh:enteringStudio,restore:options.studio});
   renderAll();
+  if (enteringIdeas || enteringStudio) byId('main-content').scrollTop = 0;
+  rememberWorkspaceLocation();
+  return true;
 }
 
 function toggleMobileMenu() {
@@ -1361,23 +1501,22 @@ function toggleMobileMenu() {
 }
 
 function buildNavClientList() {
-  const cont = byId('nav-client-list');
-  if (!cont) return;
-  cont.innerHTML = '';
-  visibleClients().forEach((client) => {
-    const btn = document.createElement('button');
-    btn.className = 'nav-item';
-    btn.innerHTML = `<span class="nav-dot" style="background:${safeColor(client.color)}"></span>${escapeTaskText(client.name)}<span class="nav-count" id="nc-${inlineValue(client.id)}">0</span>`;
-    btn.onclick = () => {
-      showPage('tasks');
-      setFilter('client', client.id);
-    };
-    cont.appendChild(btn);
-  });
+  // Clients belong in a bounded selector/directory, not a growing sidebar list.
+  syncWorkspaceNavigation();
 }
 
 function setFilter(key, val) {
   activeFilters[key] = val;
+  updateTasksPageTitle();
+  renderTasksPage();
+  renderFilterBar();
+}
+
+function updateTasksPageTitle() {
+  if(activeTaskView!=='all') {
+    byId('tasks-page-title').textContent=(activeFilters.client!=='All'?`${getClient(activeFilters.client).name} / `:'')+TASK_VIEWS[activeTaskView];
+    return;
+  }
   byId('tasks-page-title').textContent =
     activeFilters.client !== 'All'
       ? `${getClient(activeFilters.client).name} Tasks`
@@ -1388,8 +1527,6 @@ function setFilter(key, val) {
           : activeFilters.status === 'overdue'
             ? 'Overdue'
             : 'All Tasks';
-  renderTasksPage();
-  renderFilterBar();
 }
 
 function renderFilterBar() {
@@ -1413,7 +1550,7 @@ function renderFilterBar() {
       ] },
       { key: 'assigned', label: 'Owner', options: [
         { value: 'All', label: 'Everyone' },
-        ...alphabetical(DB.users).map((user) => ({ value: user.id, label: user.name })),
+        ...alphabetical(DB.users.filter(user=>isStaffRole(user.role))).map((user) => ({ value: user.id, label: user.name+(user.removedAt?' (removed)':'') })),
       ] },
       { key: 'status', label: 'Status', options: [
         { value: 'All', label: 'All statuses' },
@@ -1453,7 +1590,7 @@ function quickAddTaskRow() {
   const defaultClientId = activeFilters.client !== 'All' ? activeFilters.client : clients[0]?.id || '';
   const selectedClient = getClient(defaultClientId);
   const typeOptions = clientTypeOptions();
-  const assignees = CURRENT_USER?.role === 'team' ? [CURRENT_USER] : DB.users.filter((user) => user.approved);
+  const assignees = CURRENT_USER?.role === 'team' ? [CURRENT_USER] : internalUsers().filter((user) => user.approved);
   const defaultAssigneeId = CURRENT_USER?.role === 'team' || activeFilters.assigned === 'All' ? CURRENT_USER.id : activeFilters.assigned;
   return `<tr class="quick-add-row">
     <td><span class="quick-add-mark">+</span></td>
@@ -1469,7 +1606,7 @@ function quickAddTaskRow() {
 }
 
 function getTasksPageTasks() {
-  let tasks = visibleTasks();
+  let tasks = visibleTasks().filter(task=>matchesTaskView(task,activeTaskView,todayStr));
   if (activeFilters.client !== 'All') tasks = tasks.filter((task) => taskMatchesClient(task, activeFilters.client));
   if (activeFilters.type !== 'All') tasks = tasks.filter((task) => task.type === activeFilters.type);
   if (activeFilters.status === 'overdue') tasks = tasks.filter((task) => task.status !== 'done' && daysFrom(task.due) < 0);
@@ -1668,6 +1805,8 @@ function setTaskLayout(layout) {
 }
 
 function renderTasksPage() {
+  updateTasksPageTitle();
+  syncWorkspaceNavigation();
   const draft = [...document.querySelectorAll('#main-task-body [id^="qa-"]')].map((input) => [input.id, input.value]);
   if (quickTaskDraft.ownerId !== CURRENT_USER?.id) quickTaskDraft = { ownerId: CURRENT_USER?.id, fields: [] };
   else if (draft.length) quickTaskDraft.fields = draft;
@@ -1878,21 +2017,36 @@ function renderCalendar() {
 }
 
 function renderClients() {
-  const clients = isAdmin() ? [...DB.clients].sort((a, b) => a.sortOrder - b.sortOrder) : visibleClients();
+  const clients = visibleClients();
+  const filter = byId('client-directory-filter');
+  const selected = clients.some(client => client.id === filter.value) ? filter.value : '';
+  filter.innerHTML = '<option value="">All clients</option>' + clients.map(client =>
+    `<option value="${escapeTaskText(client.id)}">${escapeTaskText(client.name)}</option>`).join('');
+  filter.value = selected;
+  byId('client-directory-tools').hidden = !clients.length;
+  byId('client-directory-empty').hidden = Boolean(clients.length);
+  byId('client-directory-count').textContent = selected ? `1 of ${clients.length} clients` : `${clients.length} ${clients.length === 1 ? 'client' : 'clients'}`;
+  if (!clients.length) {
+    byId('client-directory-empty-title').textContent = isAdmin() ? 'No clients to display' : 'No clients assigned to you';
+    byId('client-directory-empty-hint').textContent = isAdmin()
+      ? 'Refresh if you expected to see existing clients. To start a new client workspace, use Add Client.'
+      : 'Refresh if you recently received access, or ask an admin to assign you to a client.';
+  }
   byId('clients-grid').innerHTML = clients.map((client, index) => {
+    if (selected && client.id !== selected) return '';
     const taskCount = visibleTasks().filter((task) => taskMatchesClient(task, client.id) && task.status !== 'done').length;
     const editBtn = canEdit() ? `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();editClient('${inlineValue(client.id)}')">Edit</button>` : '';
     const addTaskBtn = canCreateTask() ? `<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();openTaskModal('${inlineValue(client.id)}')">+ Task</button>` : '';
     const moveUpBtn = canEdit() ? `<button class="btn btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();moveClient('${inlineValue(client.id)}',-1)" ${index === 0 ? 'disabled' : ''}>↑</button>` : '';
     const moveDownBtn = canEdit() ? `<button class="btn btn-ghost btn-sm btn-icon" onclick="event.stopPropagation();moveClient('${inlineValue(client.id)}',1)" ${index === clients.length - 1 ? 'disabled' : ''}>↓</button>` : '';
-    const delBtn = isAdmin() ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();deleteClient('${inlineValue(client.id)}')">×</button>` : '';
     return `<div class="client-card">
-      <div class="client-card-head" onclick="showPage('tasks');setFilter('client','${inlineValue(client.id)}')" style="cursor:pointer">
+      <div class="client-card-head">
         <div class="client-color-bar" style="background:${safeColor(client.color)}"></div>
-        <div class="client-info"><div class="client-name">${escapeTaskText(client.name)}</div><div class="client-type-badge">${escapeTaskText(client.type)} · ${escapeTaskText(client.category || client.industry || '—')}</div></div>
-        <div class="client-card-actions">${moveUpBtn}${moveDownBtn}${addTaskBtn}${editBtn}${delBtn}</div>
+        <div class="client-info"><button class="client-name" type="button" onclick="showPage('studio',{clientId:'${inlineValue(client.id)}'})">${escapeTaskText(client.name)}</button><div class="client-type-badge">${escapeTaskText(client.type)} · ${escapeTaskText(client.category || client.industry || '—')}</div></div>
+        <div class="client-card-actions">${moveUpBtn}${moveDownBtn}${addTaskBtn}${editBtn}</div>
       </div>
       <div class="client-card-body">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="showPage('client-ideas',{clientId:'${inlineValue(client.id)}'})">Idea Station</button>
         ${client.brief ? `<div class="client-detail-row"><span class="client-detail-label">Brief</span><span class="client-detail-val" style="font-size:12px;color:var(--muted)">${escapeTaskText(client.brief.substring(0, 80))}${client.brief.length > 80 ? '…' : ''}</span></div>` : ''}
         ${!isProjectType(client.type, client.billingModel) ? `<div class="client-detail-row"><span class="client-detail-label">Strategy due</span><span class="client-detail-val">Day ${client.stratDay || '—'} of month</span></div>` : ''}
         ${(client.paperFee || client.actualFee) ? `<div class="client-detail-row"><span class="client-detail-label">${clientRevenueLabel(client, 'paper')}</span><span class="client-detail-val">₹${Number(client.paperFee || 0).toLocaleString('en-IN')}</span></div><div class="client-detail-row"><span class="client-detail-label">${clientRevenueLabel(client, 'actual')}</span><span class="client-detail-val">₹${Number(client.actualFee || 0).toLocaleString('en-IN')}</span></div>` : ''}
@@ -1907,23 +2061,29 @@ function renderClients() {
 }
 
 function renderTeam() {
-  byId('users-grid').innerHTML = DB.users.map((user) => {
-    const assigned = user.clients.map((clientId) => {
-      const client = getClient(clientId);
-      return `<span class="user-client-tag">${escapeTaskText(client.name)}</span>`;
-    }).join('');
-    const editBtn = isAdmin() ? `<button class="btn btn-ghost btn-sm" onclick="editUser('${inlineValue(user.id)}')" style="margin-top:10px">Edit</button>` : '';
-    return `<div class="user-card">
-      <div class="user-avatar-lg" style="background:${safeColor(user.color)}22;color:${safeColor(user.color)}">${escapeTaskText(user.name.charAt(0).toUpperCase())}</div>
-      <div class="user-name-lg">${escapeTaskText(user.name)}</div>
-      ${user.approved ? '' : '<div class="panel-note">Awaiting admin approval</div>'}
-      <div class="user-email">${escapeTaskText(user.email || 'No email set')}</div>
-      <span class="role-badge ${user.role}">${user.role}</span>
-      <div style="font-size:11px;color:var(--muted);margin-top:10px">Goals access: ${getUserPermissions(user).viewGoals ? 'Yes' : 'No'} · Email reminders: ${user.emailReminders !== false ? 'On' : 'Off'}</div>
-      ${user.clients.length ? `<div class="user-clients-label" style="margin-top:10px">Clients</div><div>${assigned}</div>` : ''}
-      <div style="display:flex;gap:6px;flex-wrap:wrap">${editBtn}</div>
-    </div>`;
-  }).join('');
+  peopleDirectory ||= createPeopleDirectory({root:byId('users-grid'),
+    getContext:()=>({userId:CURRENT_USER?.id,users:DB.users,isAdmin:isAdmin()}),onEdit:editUser,onRemove:removePerson});
+  peopleDirectory.show();
+}
+
+async function removePerson(id) {
+  if(!isAdmin()||id===CURRENT_USER.id||pendingSaves.has('remove-account'))return;
+  const person=DB.users.find(user=>user.id===id);if(!person||!isStaffRole(person.role)||person.removedAt)return;
+  const retention=person.loginRetentionEnabled?'Their login will be permanently deleted after 30 days unless you restore access before then.':'Their login account will not be permanently deleted.';
+  if(!confirm(`Remove access for ${person.name}? They will no longer be able to use the workspace. Existing tasks and history stay; reassign open tasks separately. ${retention}`))return;
+  const actor=CURRENT_USER.id,epoch=authEpoch;let committed=false;
+  pendingSaves.add('remove-account');
+  try {
+    const saved=await removeWorkspaceAccount(supabase,ensureSession,person,actor);committed=true;
+    if(epoch!==authEpoch||CURRENT_USER?.id!==actor)return;
+    Object.assign(person,{approved:false,removedAt:saved.removed_at,emailReminders:false,clients:[],updatedAt:saved.updated_at});
+    renderTeam();await loadWorkspace();
+    if(epoch!==authEpoch||CURRENT_USER?.id!==actor)return;
+    renderAll();showToast('Access removed. Existing work was kept.','success');
+  } catch(error) {
+    if(epoch!==authEpoch||CURRENT_USER?.id!==actor)return;
+    showToast(committed?'Access removed. Refresh to see the updated directory.':error.message,committed?'success':'error');
+  } finally {pendingSaves.delete('remove-account');}
 }
 
 function renderRecurring() {
@@ -2022,7 +2182,7 @@ function renderTeamUpdates() {
   }
 
   block.style.display = '';
-  const teamUsers = DB.users.filter((user) => user.role !== 'admin');
+  const teamUsers = internalUsers().filter((user) => user.role !== 'admin');
   grid.innerHTML = teamUsers.map((user) => {
     const tasks = visibleTasks().filter((task) => taskAssignedTo(task, user.id)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
     const open = tasks.filter((task) => task.status !== 'done').length;
@@ -2049,6 +2209,8 @@ function renderTeamUpdates() {
 }
 
 function renderAll() {
+  if(!isInternalUser())return;
+  syncWorkspaceNavigation();
   if (taskDetails?.taskId) taskDetails.reconcile(taskDetailContext(DB.tasks.find((task) => task.id === taskDetails.taskId)));
   updateBadges();
   renderFilterBar();
@@ -2062,6 +2224,8 @@ function renderAll() {
   if (currentPage === 'focus') renderFocusTimer();
   if (currentPage === 'calendar') renderCalendar();
   if (currentPage === 'clients') renderClients();
+  if (currentPage === 'client-ideas') getClientIdeas().show();
+  if (currentPage === 'studio') getStudio().show();
   if (currentPage === 'team') renderTeam();
   if (currentPage === 'recurring') renderRecurring();
   if (currentPage === 'settings') renderSettings();
@@ -2112,7 +2276,7 @@ function addTimelineRow(item = {}) {
   div.innerHTML = `<div class="form-row"><div class="form-group"><label class="form-label">Milestone</label><input class="form-control tl-title" value="${escapeTaskText(timeline.title)}"></div><div class="form-group"><label class="form-label">Date</label><input class="form-control tl-date" type="date" value="${escapeTaskText(timeline.date)}"></div></div><div class="form-group"><label class="form-label">Brief</label><textarea class="form-control tl-brief">${escapeTaskText(timeline.brief || '')}</textarea></div><div class="form-group"><label class="form-label">Assignees</label><div class="tl-assignees" style="display:grid;grid-template-columns:1fr 1fr;gap:8px"></div></div><div style="display:flex;justify-content:flex-end"><button class="btn btn-danger btn-sm" type="button" onclick="document.getElementById('${rowId}').remove()">Remove milestone</button></div>`;
   container.appendChild(div);
   const assigneeWrap = div.querySelector('.tl-assignees');
-  assigneeWrap.innerHTML = DB.users.map((user) => `<label style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" class="ck" value="${inlineValue(user.id)}" ${timeline.assignedIds.includes(user.id) ? 'checked' : ''}> ${escapeTaskText(user.name)}</label>`).join('');
+  assigneeWrap.innerHTML = assigneeOptions(timeline.assignedIds).map((user) => `<label style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" class="ck" value="${inlineValue(user.id)}" ${timeline.assignedIds.includes(user.id) ? 'checked' : ''}> ${escapeTaskText(user.label)}</label>`).join('');
   clientTimelineCount += 1;
 }
 
@@ -2144,9 +2308,9 @@ function populateTaskModal(selectedClientId = '') {
   const clients = isAdmin() || CURRENT_USER?.role === 'manager' ? DB.clients : visibleClients();
   const defaultClientIds = selectedClientId ? [selectedClientId] : activeFilters.client !== 'All' ? [activeFilters.client] : clients[0] ? [clients[0].id] : [];
   renderCheckboxList('t-client-list', clients.map((client) => ({ id: client.id, label: client.name })), defaultClientIds);
-  renderCheckboxList('t-assigned-list', DB.users.map((user) => ({ id: user.id, label: user.name })), CURRENT_USER?.role === 'team' ? [CURRENT_USER.id] : []);
+  renderCheckboxList('t-assigned-list', internalUsers().map((user) => ({ id: user.id, label: user.name })), CURRENT_USER?.role === 'team' ? [CURRENT_USER.id] : []);
   if (CURRENT_USER?.role === 'team') {
-    renderCheckboxList('t-assigned-list', DB.users.map((user) => ({ id: user.id, label: user.name })), [CURRENT_USER.id], true);
+    renderCheckboxList('t-assigned-list', internalUsers().map((user) => ({ id: user.id, label: user.name })), [CURRENT_USER.id], true);
   }
   byId('t-type').value = getClient(defaultClientIds[0]).type || 'Retainer';
   byId('task-reminders-list').innerHTML = '';
@@ -2206,7 +2370,7 @@ function editTask(id) {
   byId('t-priority').value = task.priority;
   byId('t-slot').value = task.slot || 'any';
   byId('t-status').value = task.status;
-  renderCheckboxList('t-assigned-list', DB.users.map((user) => ({ id: user.id, label: user.name })), getAssignedIds(task), CURRENT_USER?.role === 'team');
+  renderCheckboxList('t-assigned-list', assigneeOptions(getAssignedIds(task)), getAssignedIds(task), CURRENT_USER?.role === 'team');
   byId('t-refs').value = task.refs || '';
   byId('t-repeat-type').value = task.repeatType || 'none';
   byId('task-reminders-list').innerHTML = '';
@@ -2499,6 +2663,7 @@ function openClientModal() {
   }
   byId('edit-client-id').value = '';
   byId('client-modal-title').textContent = 'Add Client / Project';
+  byId('delete-client-record').hidden=true;
   ['c-name', 'c-industry', 'c-category', 'c-brief', 'c-guidelines', 'c-drive', 'c-contact', 'c-email', 'c-project-start', 'c-project-end'].forEach((id) => {
     byId(id).value = '';
   });
@@ -2525,6 +2690,7 @@ function editClient(id) {
   clientEditVersion = client.updatedAt;
   byId('edit-client-id').value = id;
   byId('client-modal-title').textContent = 'Edit Client';
+  byId('delete-client-record').hidden=!isAdmin();
   byId('c-name').value = client.name;
   byId('c-type').value = client.type;
   byId('c-billing-model').value = client.billingModel || (isProjectType(client.type) ? 'project' : 'retainer');
@@ -2607,18 +2773,32 @@ async function deleteClient(id) {
     showToast('Only admins can delete clients.', 'error');
     return;
   }
-  if (!confirm('Delete this client? Tasks linked to it will also be removed.')) return;
+  if(pendingSaves.has('delete-client'))return;
+  const client=DB.clients.find(item=>item.id===id);if(!client)return;
+  if (!confirm(`Permanently delete ${client.name}? Its brand brief, Idea Station drafts and references, Studio plans and feedback, archived onboarding and sharing records, and tasks exclusive to it will be deleted. Work shared with other clients stays linked to those clients. Login accounts are not deleted. The Work export does not back up Studio. This cannot be undone.`)) return;
+  const actor=CURRENT_USER.id,epoch=authEpoch;let committed=false;
+  pendingSaves.add('delete-client');
   try {
-    const { error } = await supabase.from('clients').delete().eq('id', id);
-    if (error) throw error;
+    const session=await ensureSession();
+    if(epoch!==authEpoch||session.user.id!==actor||CURRENT_USER?.id!==actor)throw new Error('Your account changed. Reopen the client.');
+    const {error}=await supabase.rpc('delete_workspace_client',{p_client:id,p_expected:client.updatedAt});
+    if(error) {
+      if(['PGRST202','PGRST204','PGRST205'].includes(error.code))throw new Error('Client deletion requires 20261123_account_offboarding.sql. Run it in Supabase, then retry.');
+      throw error;
+    }
+    committed=true;
+    if(epoch!==authEpoch||CURRENT_USER?.id!==actor)return;
+    closeModal('client-modal');
     await loadWorkspace();
+    if(epoch!==authEpoch||CURRENT_USER?.id!==actor)return;
     buildNavClientList();
     renderAll();
     showToast('Client removed', 'success');
   } catch (error) {
+    if(epoch!==authEpoch||CURRENT_USER?.id!==actor)return;
     console.error(error);
-    showToast(error.message || 'Unable to delete client', 'error');
-  }
+    showToast(committed?'Client deleted. Refresh to see the changes.':error.message || 'Unable to delete client', committed?'success':'error');
+  } finally {pendingSaves.delete('delete-client');}
 }
 
 function openUserModal() {
@@ -2631,10 +2811,11 @@ function editUser(id) {
     return;
   }
   const user = DB.users.find((entry) => entry.id === id);
-  if (!user) return;
+  if (!user || !isStaffRole(user.role)) return;
+  if (!canReviewLogin(user)) {showToast('The login recovery window has ended. The person needs a new account.','error');return;}
   userEditVersion = user.updatedAt;
   byId('edit-user-id').value = user.id;
-  byId('user-modal-title').textContent = 'Edit Team Member';
+  byId('user-modal-title').textContent = 'Edit Account Access';
   byId('u-name').value = user.name;
   byId('u-username').value = user.username;
   byId('u-email').value = user.email || '';
@@ -2670,12 +2851,17 @@ async function saveUser() {
   const clientChecks = [...document.querySelectorAll('#u-clients-checkboxes input:checked')].map((el) => el.value);
   const role = byId('u-role').value;
   const permissions = { viewGoals: byId('u-view-goals').checked || role === 'admin' };
+  const previousRole=DB.users.find(user=>user.id===editId)?.role;
+  if(!isStaffRole(previousRole)||!isStaffRole(role)){showToast('Only staff accounts can be edited here.','error');return;}
+  if(role!==previousRole&&!confirm('Change the role and permissions for this staff account?'))return;
 
+  const actor=CURRENT_USER.id,epoch=authEpoch;
+  let committed=false;
   pendingSaves.add('team-member');
   try {
-    await ensureSession();
-    await rpc('save_team_member', {
-      p_id: editId, p_clients: clientChecks, p_profile: {
+    const session=await ensureSession();
+    if(session.user.id!==actor||CURRENT_USER?.id!==actor||epoch!==authEpoch)throw new Error('Account changed. Reopen account access.');
+    const profile={
         expected_version: userEditVersion,
         full_name: name,
         username,
@@ -2684,21 +2870,20 @@ async function saveUser() {
         email_reminders: byId('u-email-reminders').checked,
         approved: byId('u-approved').checked,
         permissions,
-      },
-    });
-
-    await loadWorkspace();
-    if (CURRENT_USER?.id === editId) {
-      CURRENT_USER = DB.users.find((user) => user.id === editId) || CURRENT_USER;
-      initApp();
-    } else {
-      renderAll();
-    }
+      };
+    await rpc('save_team_member',{p_id:editId,p_clients:clientChecks,p_profile:profile});
+    committed=true;
+    if(CURRENT_USER?.id!==actor||epoch!==authEpoch)return;
     closeModal('user-modal');
-    showToast('Team member updated', 'success');
+    if(CURRENT_USER.id===editId){await hydrateFromSession((await ensureSession()).user);closeModal('user-modal');return;}
+    await loadWorkspace();
+    if(CURRENT_USER?.id!==actor||epoch!==authEpoch)return;
+    renderAll();
+    showToast('Account access updated', 'success');
   } catch (error) {
+    if(CURRENT_USER?.id!==actor||epoch!==authEpoch)return;
     console.error(error);
-    showToast(error.message || 'Unable to update team member', 'error');
+    showToast(committed?'Account access saved. Refresh the workspace to see it.':error.message || 'Unable to update account access', committed?'success':'error');
   } finally { pendingSaves.delete('team-member'); }
 }
 
@@ -2840,7 +3025,7 @@ function openRecurringModal() {
   byId('r-slot').value = 'any';
   byId('r-repeat-type').value = 'monthly';
   renderCheckboxList('r-client-list', (isAdmin() || CURRENT_USER?.role === 'manager' ? DB.clients : visibleClients()).map((client) => ({ id: client.id, label: client.name })), []);
-  renderCheckboxList('r-assigned-list', DB.users.map((user) => ({ id: user.id, label: user.name })), []);
+  renderCheckboxList('r-assigned-list', internalUsers().map((user) => ({ id: user.id, label: user.name })), []);
   byId('recurring-reminders-list').innerHTML = '';
   taskReminderCount = 0;
   addReminderRow({ daysBefore: 1, time: DEFAULT_REMINDER_TIME }, 'recurring-reminders-list');
@@ -2866,7 +3051,7 @@ function editRecurring(id) {
   byId('r-slot').value = template.slot || 'any';
   byId('r-repeat-type').value = template.repeatType || 'monthly';
   renderCheckboxList('r-client-list', (isAdmin() || CURRENT_USER?.role === 'manager' ? DB.clients : visibleClients()).map((client) => ({ id: client.id, label: client.name })), template.clientIds || []);
-  renderCheckboxList('r-assigned-list', DB.users.map((user) => ({ id: user.id, label: user.name })), template.assignedIds || []);
+  renderCheckboxList('r-assigned-list', assigneeOptions(template.assignedIds||[]), template.assignedIds || []);
   byId('recurring-reminders-list').innerHTML = '';
   taskReminderCount = 0;
   (template.reminders?.length ? template.reminders : [{ daysBefore: 1, time: DEFAULT_REMINDER_TIME }]).forEach((entry) => addReminderRow(entry, 'recurring-reminders-list'));
@@ -3152,29 +3337,27 @@ async function saveMyPassword() {
   showToast('Password updated', 'success');
 }
 
-function exportData() {
-  const blob = new Blob([JSON.stringify(DB, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'binge-berry-backup.json';
-  a.click();
-}
-
-async function resetData() {
-  if (!isAdmin()) {
-    showToast('Only admins can reset workspace data.', 'error');
-    return;
-  }
-  if (!confirm('Reset workspace data? User accounts stay, but tasks, clients, docs, and assignments will be cleared.')) return;
+async function exportData() {
+  if (!isAdmin() || pendingSaves.has('workspace-export')) return;
+  const actor=CURRENT_USER.id,epoch=authEpoch;
+  const stillAdmin=()=>epoch===authEpoch && CURRENT_USER?.id===actor && isAdmin();
+  const button=byId('export-workspace');
+  const label=button.textContent;
+  pendingSaves.add('workspace-export');button.disabled=true;button.textContent='Preparing export...';
   try {
-    await rpc('reset_workspace');
-    await loadWorkspace();
-    buildNavClientList();
-    renderAll();
-    showToast('Workspace data reset', 'success');
+    const ideas=await createIdeaRepository(supabase,ensureSession).listForExport(actor);
+    if (!stillAdmin()) return;
+    const blob = new Blob([JSON.stringify({...DB,ideas}, null, 2)], { type: 'application/json' });
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    link.href = url;
+    link.download = 'bingeberry-work-export.json';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
   } catch (error) {
-    console.error(error);
-    showToast(error.message || 'Unable to reset data', 'error');
+    if (stillAdmin()) showToast(error.message || 'Workspace export failed. Nothing was downloaded.', 'error');
+  } finally {
+    pendingSaves.delete('workspace-export');button.disabled=false;button.textContent=label;
   }
 }
 
@@ -3208,10 +3391,18 @@ function initApp() {
     button.style.display = isAdmin() ? '' : 'none';
   });
 
-  showPage(user.role === 'team' ? 'mywork' : currentPage);
+  const saved=workspaceLocation.read(user.id);
+  if (!saved || !showPage(saved.page,saved)) showPage(user.role==='team'?'mywork':'dashboard');
 }
 
 function bindBaseEvents() {
+  bindTheme(document,()=>localStorage);
+  document.querySelectorAll('[data-workspace-area]').forEach(button=>button.addEventListener('click',()=>{
+    if(button.dataset.workspaceArea==='studio' && currentPage!=='studio'){
+      showPage('studio',{clientId:currentPage==='client-ideas'?clientIdeas?.clientId:undefined});
+    }
+    else if(button.dataset.workspaceArea==='work' && currentPage==='studio')showPage(lastWorkLocation.page,lastWorkLocation);
+  }));
   mobileNavigation ||= createMobileNavigation(document);
   document.addEventListener('click',(event) => {
     const button = event.target.closest('[data-open-task]');
@@ -3240,8 +3431,10 @@ function bindBaseEvents() {
       openTaskModal();
     }
   });
-  byId('c-type').addEventListener('change', updateClientFormVisibility);
-  byId('c-billing-model')?.addEventListener('change', updateClientFormVisibility);
+  document.addEventListener('change',event=>{
+    if(event.target.matches('#c-type,#c-billing-model'))updateClientFormVisibility();
+    if(event.target.matches('#client-directory-filter'))renderClients();
+  });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && CURRENT_USER) refreshWorkspaceFromUI({ silent: true }).catch((error) => console.error(error));
   });
@@ -3324,6 +3517,7 @@ Object.assign(window, {
   resendSignupConfirmation,
   changeMonth,
   showPage,
+  openTaskView,
   setFilter,
   setTaskLayout,
   openTaskModal,
@@ -3369,7 +3563,6 @@ Object.assign(window, {
   saveMyPassword,
   saveCalUrl,
   exportData,
-  resetData,
   openModal,
   closeModal,
   toggleChecklist,
