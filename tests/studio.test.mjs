@@ -28,7 +28,7 @@ test('the Instagram grid loads nine posts at a time for one brand and month',asy
    const filters=[],sort=[];
    const addFilter=op=>(column,value)=>{filters.push([op,column,value]);return query;};
    const query={
-    select:()=>query,eq:addFilter('eq'),gte:addFilter('gte'),lte:addFilter('lte'),
+    select:()=>query,eq:addFilter('eq'),in:addFilter('in'),gte:addFilter('gte'),lte:addFilter('lte'),
     order:(column,options)=>{sort.push([column,options]);return query;},
     range:async(start,end)=>{
      requests.push({filters,sort,start,end});
@@ -54,7 +54,7 @@ test('the Instagram grid loads nine posts at a time for one brand and month',asy
  assert.equal(second.hasMore,false);
  assert.deepEqual(requests.map(({start,end})=>[start,end]),[[0,9],[9,18]]);
  for(const request of requests) {
-  assert.deepEqual(request.filters,[['eq','client_id',brand],['eq','kind','post'],['gte','planned_on','2026-12-01'],['lte','planned_on','2026-12-31']]);
+  assert.deepEqual(request.filters,[['eq','client_id',brand],['in','kind',['post','reel','carousel']],['gte','planned_on','2026-12-01'],['lte','planned_on','2026-12-31']]);
   assert.deepEqual(request.sort,[['planned_on',{ascending:false}],['feed_order',undefined],['id',{ascending:false}]]);
  }
  assert.deepEqual(signed.map(({paths})=>paths),[first.rows.map(row=>row.artwork),second.rows.map(row=>row.artwork)]);
@@ -342,6 +342,21 @@ test('Studio scopes private artwork, reviews, swaps and posting to the correct u
     "select has_function_privilege('anon','public.swap_studio_feed_posts(uuid,uuid,integer,uuid,integer)','execute') can_swap"
   ).then(result=>result.rows);
   assert.equal(can_swap,false);
+
+  const formatsMigration=await source('migrations/20261126_studio_feed_formats.sql');
+  await db.exec(formatsMigration);await db.exec(formatsMigration);
+  const [reel,carousel]=[56,57].map(id);
+  const saveFormat=(postId,kind,date)=>as(author,'select save_studio_post($1,$2,0,$3,$4,$5,$6,null)',
+    [brand,postId,'Format draft',kind,date,'Sample caption']);
+  await saveFormat(reel,'reel','2026-12-29');
+  await saveFormat(carousel,'carousel','2026-12-30');
+  await assert.rejects(saveFormat(id(58),'unsupported','2026-12-28'),/studio_posts_kind_check/);
+  await swap(author,reel,1,carousel,1);
+  assert.deepEqual(await as(author,'select kind,planned_on::text from studio_posts where id=any($1::uuid[]) order by id',[[reel,carousel,story]]),[
+    {kind:'story',planned_on:'2026-12-03'},
+    {kind:'reel',planned_on:'2026-12-30'},
+    {kind:'carousel',planned_on:'2026-12-29'},
+  ]);
 
   const [{updated_at}]=await db.query('select updated_at from profiles where id=$1',[manager]).then(result=>result.rows);
   await as(admin,'select remove_workspace_account($1,$2)',[manager,updated_at]);

@@ -69,7 +69,6 @@
   .task-table .task-owner-cell { grid-column:1/-1; }
   .task-table .task-action-cell { grid-column:2;grid-row:1; }
   .task-actions { gap:4px; }
-  .task-actions .drag-handle { display:none; }
   .task-table .task-status-cell { grid-column:1/-1; }
   .task-table .t-name { max-width:none;width:100%;font-size:16px;line-height:1.5;min-height:44px; }
   .t-notes { max-width:none;white-space:normal; }
@@ -87,9 +86,8 @@
   .quick-add-row td:first-child { display:none; }
   .quick-add-input { width:100%;min-width:0; }
   .quick-add-save { width:100%;justify-content:center; }
-  .task-board { grid-template-columns:repeat(5,minmax(0,calc(100vw - 48px)));gap:12px;scroll-padding:2px; }
+  .task-board,.board-lane-columns { grid-template-columns:repeat(5,min(100%,calc(100vw - 70px)));gap:12px;scroll-padding:2px; }
   .board-column { min-width:0; }
-  .board-drag-handle { display:none; }
   .board-card { padding:16px; }
   .board-card-title { min-height:44px;font-size:16px; }
   .board-move-label { font-size:12px;grid-template-columns:auto minmax(0,1fr); }

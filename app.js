@@ -7,7 +7,7 @@ import { createTaskDetails } from './task-details.js';
 import { renderTaskBoard, BOARD_STATUSES } from './task-board.js';
 import { createMobileNavigation } from './mobile-navigation.js';
 import { createWorkspaceNavigation } from './navigation/workspace-navigation.js';
-import { createWorkspaceLocation } from './navigation/workspace-location.js';
+import { createWorkspaceHistory, createWorkspaceLocation } from './navigation/workspace-location.js';
 import { matchesTaskView, TASK_VIEWS } from './navigation/task-views.js';
 import { createIdeaStation } from './features/clients/ideas/controller.js';
 import { createIdeaRepository } from './features/clients/ideas/repository.js';
@@ -16,6 +16,7 @@ import { createStudioRepository } from './features/studio/repository.js';
 import { bindTheme } from './navigation/theme.js';
 import { canReviewLogin, createPeopleDirectory } from './features/access/directory.js';
 import { loadAccountProfiles, removeWorkspaceAccount } from './features/access/repository.js';
+import { createClientFinanceEditor } from './features/finance/client-finances.js';
 import { localDate, safeUrl, safeColor, inlineValue, fetchAll, restoreTimer } from './app-utils.js';
 
 const CONFIG = BINGEBERRY_CONFIG || {};
@@ -139,8 +140,12 @@ let workspaceNavigation = null;
 let clientIdeas = null;
 let studio = null;
 const workspaceLocation = createWorkspaceLocation(() => window.sessionStorage);
+const workspaceHistory = createWorkspaceHistory(window);
+let changingWorkspacePage = false;
 let lastWorkLocation = {page:'dashboard'};
 let peopleDirectory = null;
+let financeEntries = new Map();
+let financeEditor = null;
 const privatePageTemplates = new Map([...document.querySelectorAll('#app .page')].map(page=>[page.id,page.innerHTML]));
 const privateModalTemplates = new Map([...document.querySelectorAll('.overlay')].filter(modal=>modal.id!=='signup-confirmation-modal').map(modal=>[modal.id,modal.innerHTML]));
 
@@ -177,6 +182,8 @@ function clearInternalWorkspace() {
   clientIdeas?.dispose();clientIdeas=null;
   studio?.dispose();studio=null;
   lastWorkLocation={page:'dashboard'};
+  financeEntries.clear();
+  financeEditor?.reset();
   // A new session must not be blocked by the draft guards of a disposed editor.
   currentPage='dashboard';
   activeTaskView='all';
@@ -189,7 +196,7 @@ function clearInternalWorkspace() {
   privateModalTemplates.forEach((html,id)=>{byId(id).innerHTML=html;});
   privatePageTemplates.forEach((html,id)=>{byId(id).innerHTML=html;});
   for(const id of ['topbar-name','topbar-avatar','topbar-role'])byId(id).textContent='';
-  for(const id of ['nc-all','nc-overdue'])byId(id).textContent='0';
+  byId('nc-all').textContent='0';
   DB={users:[],clients:[],tasks:[],recurring:[],goals:[],checklist:{},checklistDef:{...DEFAULT_CHECKLIST_DEF},settings:{...EMPTY_SETTINGS}};
   quickTaskDraft={ownerId:null,fields:[]};selectedTaskIds.clear();
   Object.keys(documentVersions).forEach(key=>delete documentVersions[key]);
@@ -397,12 +404,8 @@ function getUser(id) {
   return DB.users.find((u) => u.id === id) || { name: 'Unassigned', color: '#555' };
 }
 
-function getUserPermissions(user) {
-  return { viewGoals: user?.role === 'admin', ...(user?.permissions || {}) };
-}
-
 function canViewGoals() {
-  return Boolean(isInternalUser() && getUserPermissions(CURRENT_USER).viewGoals);
+  return isAdmin();
 }
 
 function isAdmin() {
@@ -606,12 +609,6 @@ function isProjectType(type, billingModel = '') {
   return billingModel === 'project' || ['Project', 'Branding', 'Adhoc'].includes(type);
 }
 
-function clientRevenueLabel(client, variant) {
-  const project = isProjectType(client?.type, client?.billingModel);
-  if (variant === 'paper') return project ? 'On-paper Project Value' : 'On-paper Monthly Revenue';
-  return project ? 'Actual Received Value' : 'Actual Monthly Revenue';
-}
-
 function taskRepeatLabel(task) {
   return { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' }[task.repeatType] || '';
 }
@@ -709,8 +706,9 @@ function setFocusSessions(value) {
 }
 
 function syncRevenueGoal() {
-  const onPaper = DB.clients.reduce((sum, client) => sum + Number(client.paperFee ?? client.fee ?? 0), 0);
-  const actual = DB.clients.reduce((sum, client) => sum + Number(client.actualFee ?? client.fee ?? 0), 0);
+  const entries = [...financeEntries.values()];
+  const onPaper = entries.reduce((sum, entry) => sum + Number(entry.paper_fee ?? entry.fee ?? 0), 0);
+  const actual = entries.reduce((sum, entry) => sum + Number(entry.actual_fee ?? entry.fee ?? 0), 0);
   const suggestedTarget = Math.max(onPaper, actual, 100000);
   let goal = DB.goals.find((item) => item.autoType === 'monthlyRevenue');
 
@@ -933,13 +931,14 @@ async function loadWorkspace() {
   const epoch=authEpoch;
   refreshToday();
   const loadingSession = await ensureSession();
+  const docKeys = Object.values(DOC_KEYS).filter(key=>key!==DOC_KEYS.goals || isAdmin());
   const [profilesRes, assignmentsRes, clientsRes, tasksRes, docsRes, finances] = await Promise.all([
     loadAccountProfiles(supabase),
     fetchAll(() => supabase.from('client_assignments').select('user_id,client_id').order('user_id').order('client_id')),
     fetchAll(() => supabase.from('clients').select('id,name,type,billing_model,industry,category,color,brief,guidelines,strat_day,drive,contact,email,project_start_date,project_end_date,timeline,sort_order,updated_at').order('id')),
     fetchAll(() => supabase.from('tasks').select('*').order('id')),
-    fetchAll(() => supabase.from('workspace_documents').select('key,value,updated_at').order('key')),
-    fetchAll(() => supabase.rpc('client_finances').order('id')),
+    fetchAll(() => supabase.from('workspace_documents').select('key,value,updated_at').in('key',docKeys).order('key')),
+    isAdmin() ? fetchAll(() => supabase.rpc('client_finances').order('id')) : { data: [] },
   ]);
 
   if (profilesRes.error) throw profilesRes.error;
@@ -979,7 +978,7 @@ async function loadWorkspace() {
     updatedAt: profile.updated_at,
   }));
 
-  const financesById = new Map(finances.data.map((row) => [row.id,row]));
+  financeEntries = new Map(ownProfile.role === 'admin' ? finances.data.map(({id,...amounts})=>[id,amounts]) : []);
   DB.clients = (clientsRes.data || []).map((client) => ({
     id: client.id,
     name: client.name,
@@ -994,9 +993,6 @@ async function loadWorkspace() {
     drive: client.drive || '',
     contact: client.contact || '',
     email: client.email || '',
-    fee: financesById.get(client.id)?.fee ?? 0,
-    paperFee: financesById.get(client.id)?.paper_fee ?? 0,
-    actualFee: financesById.get(client.id)?.actual_fee ?? 0,
     projectStartDate: client.project_start_date || '',
     projectEndDate: client.project_end_date || '',
     timeline: (Array.isArray(client.timeline) ? client.timeline : []).map(normalizeTimelineItem),
@@ -1018,12 +1014,12 @@ async function loadWorkspace() {
     anchorDate: item.anchorDate || item.due || todayStr,
     slot: item.slot || 'any',
   })) : [];
-  DB.goals = Array.isArray(docs[DOC_KEYS.goals]) ? docs[DOC_KEYS.goals] : [];
+  DB.goals = ownProfile.role === 'admin' && Array.isArray(docs[DOC_KEYS.goals]) ? docs[DOC_KEYS.goals] : [];
   DB.checklist = normalizeChecklistValue(docs[DOC_KEYS.checklistState], {});
   DB.checklistDef = normalizeChecklistValue(docs[DOC_KEYS.checklistDef], DEFAULT_CHECKLIST_DEF);
   DB.settings = { ...EMPTY_SETTINGS, ...normalizeChecklistValue(docs[DOC_KEYS.settings], EMPTY_SETTINGS) };
 
-  syncRevenueGoal();
+  if (ownProfile.role === 'admin') syncRevenueGoal();
   CURRENT_USER = DB.users.find((user) => user.id === CURRENT_USER?.id) || CURRENT_USER;
 }
 
@@ -1455,28 +1451,36 @@ function currentWorkLocation() {
   return workLocation(currentPage,{taskView:activeTaskView,clientId:clientIdeas?.clientId});
 }
 
-function rememberWorkspaceLocation() {
-  if (!isInternalUser()) return;
-  workspaceLocation.save(CURRENT_USER.id,currentPage==='studio'
+function rememberWorkspaceLocation(mode = 'replace') {
+  if (changingWorkspacePage || !isInternalUser()) return;
+  const location = currentPage==='studio'
     ? {page:currentPage,studio:studio?.location,work:lastWorkLocation}
-    : currentWorkLocation());
+    : currentWorkLocation();
+  workspaceLocation.save(CURRENT_USER.id,location);
+  workspaceHistory.write(CURRENT_USER.id,location,mode);
 }
+
+const defaultWorkspacePage = () => CURRENT_USER?.role==='team' ? 'mywork' : 'dashboard';
 
 function showPage(page, options = {}) {
   if(!isInternalUser()||!knownPage(page))return false;
+  if ((page === 'goals' && !canViewGoals()) || (page === 'dashboard' && CURRENT_USER?.role === 'team')) {
+    page = defaultWorkspacePage();
+  }
   if(currentPage==='client-ideas'&&(page!=='client-ideas'||(options.clientId&&options.clientId!==clientIdeas?.clientId))&&!clientIdeas?.canLeave())return false;
+  if (currentPage==='studio' && studio && (page!=='studio' ||
+      (options.clientId && options.clientId!==studio.location.clientId) ||
+      (options.studio && JSON.stringify(options.studio)!==JSON.stringify(studio.location))) && !studio.canLeave()) return false;
   mobileNavigation?.close();
   document.querySelector('.sidebar')?.classList.remove('mobile-open');
   document.querySelector('.mobile-menu')?.setAttribute('aria-expanded','false');
   document.querySelectorAll('.page').forEach((el) => el.classList.remove('active'));
   document.querySelectorAll('.nav-item').forEach((el) => el.classList.remove('active'));
 
-  if (page === 'goals' && !canViewGoals()) page = isAdmin() ? 'dashboard' : 'mywork';
-  if (page === 'dashboard' && CURRENT_USER?.role === 'team') page = 'mywork';
-
+  const previous = currentPage;
   const enteringIdeas = page === 'client-ideas' && currentPage !== page;
   const enteringStudio = page === 'studio' && currentPage !== page;
-  if(enteringStudio) {
+  if(enteringStudio || (page==='studio' && options.work)) {
     const work=options.work;
     lastWorkLocation=knownPage(work?.page) && work.page!=='studio' ? workLocation(work.page,work) : currentWorkLocation();
   }
@@ -1487,11 +1491,15 @@ function showPage(page, options = {}) {
   byId('topbar-title').textContent = PAGE_TITLES[page] || 'Dashboard';
   byId('topbar-month').hidden = page === 'studio';
 
-  if(page==='client-ideas')getClientIdeas().show(options.clientId,{refresh:enteringIdeas});
-  if(page==='studio')getStudio().show(options.clientId,{refresh:enteringStudio,restore:options.studio});
-  renderAll();
-  if (enteringIdeas || enteringStudio) byId('main-content').scrollTop = 0;
-  rememberWorkspaceLocation();
+  changingWorkspacePage = true;
+  try {
+    if(page==='client-ideas')getClientIdeas().show(options.clientId,{refresh:enteringIdeas});
+    if(page==='studio')getStudio().show(options.clientId,{refresh:enteringStudio,restore:options.studio});
+    renderAll();
+  } finally { changingWorkspacePage = false; }
+  if (previous !== page) byId('main-content').scrollTop = 0;
+  if (previous === 'goals' && page !== 'goals') financeEditor?.reset();
+  rememberWorkspaceLocation(options.historyMode ?? 'push');
   return true;
 }
 
@@ -1572,7 +1580,7 @@ function renderTaskTools(viewKey, targetId) {
   if (!wrap) return;
   const sortMode = getTaskViewSort(viewKey);
   const note = sortMode === 'manual'
-    ? (viewKey === 'tasks' && getTaskLayout() === 'board' ? 'Cards follow your manual table order. Drag between columns to change status.' : 'Manual mode unlocks drag-and-drop in the last column.')
+    ? (viewKey === 'tasks' && getTaskLayout() === 'board' ? 'Cards follow your manual table order.' : 'Drag a task to reorder it, or focus its title and press Alt + ↑ or ↓.')
     : sortMode === 'priority'
       ? 'High-priority tasks rise to the top automatically.'
       : 'The earliest deadlines appear first automatically.';
@@ -1674,7 +1682,6 @@ function taskRow(task, cols = 'full', editable = true, options = {}) {
     && canManage
     && !(options.lockDoneOrder && isDone),
   );
-  const dragHandle = canReorder ? `<button class="btn btn-ghost btn-sm btn-icon btn-reorder drag-handle" type="button" data-drag-handle="true" title="Drag to reorder">⋮⋮</button>` : '';
   const refsHtml = task.refs
     ? task.refs
         .split(',')
@@ -1694,17 +1701,17 @@ function taskRow(task, cols = 'full', editable = true, options = {}) {
   const slotMeta = task.slot && task.slot !== 'any' ? `<div class="t-notes">${slotLabel(task.slot)}</div>` : '';
 
   if (cols === 'team') {
-    return `<tr class="${isDone ? 'is-done' : ''}" id="tr-${inlineValue(task.id)}" data-task-id="${inlineValue(task.id)}">
+    return `<tr class="${isDone ? 'is-done' : ''}" id="tr-${inlineValue(task.id)}" data-task-id="${inlineValue(task.id)}" draggable="${canReorder}">
       <td><input type="checkbox" class="ck" ${isDone ? 'checked' : ''} onchange="toggleDone('${inlineValue(task.id)}')"></td>
       <td>${taskBriefContent(task)}${slotMeta}</td>
       <td><span style="font-size:11px;color:${safeColor(primaryClient.color)}">${escapeTaskText(clientNames)}</span></td>
       <td><span class="badge ${typeClass(task.type)}">${escapeTaskText(task.type)}</span></td>
       <td>${dueDateEl(task.due)}</td>
-      <td><span class="status ${statusClass(task.status)}${statusReadonly}" ${statusAction}>${statusLabel(task.status)}</span></td><td><div class="task-actions">${dragHandle}</div></td>
+      <td><span class="status ${statusClass(task.status)}${statusReadonly}" ${statusAction}>${statusLabel(task.status)}</span></td><td></td>
     </tr>`;
   }
 
-  return `<tr class="${isDone ? 'is-done' : ''}" id="tr-${inlineValue(task.id)}" data-task-id="${inlineValue(task.id)}">
+  return `<tr class="${isDone ? 'is-done' : ''}" id="tr-${inlineValue(task.id)}" data-task-id="${inlineValue(task.id)}" draggable="${canReorder}">
     <td>${selectTask}<input type="checkbox" class="ck" aria-label="Mark task complete" ${isDone ? 'checked' : ''} ${canManage ? '' : 'disabled'} onchange="toggleDone('${inlineValue(task.id)}')"></td>
     <td>${taskBriefContent(task)}${refsHtml}${slotMeta}</td>
     <td><span style="font-size:12px;color:${safeColor(primaryClient.color)};font-weight:600">${escapeTaskText(clientNames)}</span></td>
@@ -1713,7 +1720,7 @@ function taskRow(task, cols = 'full', editable = true, options = {}) {
     <td>${dueDateEl(task.due)}</td>
     <td>${priorityEl}</td>
     <td><span class="status ${statusClass(task.status)}${statusReadonly}" ${statusAction}>${statusLabel(task.status)}</span></td>
-    <td><div class="task-actions">${dragHandle}${editBtn}${delBtn}</div></td>
+    <td><div class="task-actions">${editBtn}${delBtn}</div></td>
   </tr>`;
 }
 
@@ -1743,11 +1750,7 @@ function fillTable(bodyId, tasks, cols = 'full', options = {}) {
 
 function updateBadges() {
   const active = visibleTasks().filter((task) => task.status !== 'done');
-  const overdue = active.filter((task) => daysFrom(task.due) < 0);
   byId('nc-all').textContent = active.length;
-  const overdueBadge = byId('nc-overdue');
-  overdueBadge.textContent = overdue.length;
-  overdueBadge.style.display = overdue.length ? '' : 'none';
   visibleClients().forEach((client) => {
     const el = byId(`nc-${inlineValue(client.id)}`);
     if (el) {
@@ -1806,6 +1809,7 @@ function setTaskLayout(layout) {
 
 function renderTasksPage() {
   updateTasksPageTitle();
+  byId('task-scope').value = activeTaskView;
   syncWorkspaceNavigation();
   const draft = [...document.querySelectorAll('#main-task-body [id^="qa-"]')].map((input) => [input.id, input.value]);
   if (quickTaskDraft.ownerId !== CURRENT_USER?.id) quickTaskDraft = { ownerId: CURRENT_USER?.id, fields: [] };
@@ -1825,10 +1829,12 @@ function renderTasksPage() {
   byId('mobile-quick-add').hidden = !canQuickAddTask();
   byId('task-view-table').setAttribute('aria-pressed', String(!board));
   byId('task-view-board').setAttribute('aria-pressed', String(board));
-  byId('task-view-note').textContent = 'Completed tasks are permanently deleted after 24 hours by the hourly cleanup job.' + (board ? ' Drag between columns, or use Move to. Card order follows Organize by; priority is not changed by dragging.' : '');
+  byId('task-view-note').textContent = 'Completed tasks are permanently deleted after 24 hours by the hourly cleanup job.' + (board ? ' Open a person to see their tasks. Drag between statuses within a lane or use Move to.' : '');
   if (board) renderTaskBoard(byId('task-board'), {
     tasks, canMove: canManageTask, isPending: (task) => pendingSaves.has(task.id),
     brands: getTaskClientNames, owners: getTaskAssigneeNames,
+    assignees: (task) => getAssignedIds(task).map(id => ({id,name:getUser(id).name})),
+    currentAssignee: CURRENT_USER?.id,
     dueLabel: (task) => task.due ? new Date(task.due + 'T00:00:00').toLocaleDateString('en-IN', {day:'numeric',month:'short'}) : 'No due date',
     isOverdue: (task) => task.status !== 'done' && daysFrom(task.due) < 0,
     onMove: moveBoardTask,
@@ -2049,7 +2055,6 @@ function renderClients() {
         <button class="btn btn-ghost btn-sm" type="button" onclick="showPage('client-ideas',{clientId:'${inlineValue(client.id)}'})">Idea Station</button>
         ${client.brief ? `<div class="client-detail-row"><span class="client-detail-label">Brief</span><span class="client-detail-val" style="font-size:12px;color:var(--muted)">${escapeTaskText(client.brief.substring(0, 80))}${client.brief.length > 80 ? '…' : ''}</span></div>` : ''}
         ${!isProjectType(client.type, client.billingModel) ? `<div class="client-detail-row"><span class="client-detail-label">Strategy due</span><span class="client-detail-val">Day ${client.stratDay || '—'} of month</span></div>` : ''}
-        ${(client.paperFee || client.actualFee) ? `<div class="client-detail-row"><span class="client-detail-label">${clientRevenueLabel(client, 'paper')}</span><span class="client-detail-val">₹${Number(client.paperFee || 0).toLocaleString('en-IN')}</span></div><div class="client-detail-row"><span class="client-detail-label">${clientRevenueLabel(client, 'actual')}</span><span class="client-detail-val">₹${Number(client.actualFee || 0).toLocaleString('en-IN')}</span></div>` : ''}
         ${client.projectStartDate || client.projectEndDate ? `<div class="client-detail-row"><span class="client-detail-label">Timeline</span><span class="client-detail-val">${client.projectStartDate ? fmtDate(client.projectStartDate) : '—'} to ${client.projectEndDate ? fmtDate(client.projectEndDate) : '—'}</span></div>` : ''}
         ${client.timeline?.length ? `<div class="client-detail-row"><span class="client-detail-label">Milestones</span><span class="client-detail-val">${client.timeline.length}</span></div>` : ''}
         ${client.contact ? `<div class="client-detail-row"><span class="client-detail-label">Contact</span><span class="client-detail-val">${escapeTaskText(client.contact)}</span></div>` : ''}
@@ -2210,6 +2215,12 @@ function renderTeamUpdates() {
 
 function renderAll() {
   if(!isInternalUser())return;
+  byId('nav-goals-item').hidden = !canViewGoals();
+  if (!canViewGoals()) {
+    byId('goals-grid').replaceChildren();
+    financeEditor?.reset();
+    if (currentPage==='goals') return showPage(defaultWorkspacePage(),{historyMode:'replace'});
+  }
   syncWorkspaceNavigation();
   if (taskDetails?.taskId) taskDetails.reconcile(taskDetailContext(DB.tasks.find((task) => task.id === taskDetails.taskId)));
   updateBadges();
@@ -2293,15 +2304,8 @@ function collectTimelineRows() {
 function updateClientFormVisibility() {
   const type = byId('c-type').value;
   const project = isProjectType(type, byId('c-billing-model')?.value || '');
-  const feeLabel = byId('c-fee-label');
   const projectFields = byId('client-project-fields');
-  if (feeLabel) feeLabel.textContent = project ? 'Project Fee (₹)' : 'Monthly Retainer Fee (₹)';
   if (projectFields) projectFields.style.display = project ? '' : 'none';
-  ['c-fee','c-paper-fee','c-actual-fee'].forEach((id) => {
-    const input = byId(id);
-    input.disabled = !isAdmin();
-    input.closest('.form-group').hidden = !(isAdmin() || canViewGoals());
-  });
 }
 
 function populateTaskModal(selectedClientId = '') {
@@ -2671,9 +2675,6 @@ function openClientModal() {
   byId('c-billing-model').value = 'retainer';
   byId('c-color').value = '#6eb5ff';
   byId('c-strat-day').value = '20';
-  byId('c-fee').value = '';
-  byId('c-paper-fee').value = '';
-  byId('c-actual-fee').value = '';
   byId('client-timeline-list').innerHTML = '';
   clientTimelineCount = 0;
   updateClientFormVisibility();
@@ -2703,9 +2704,6 @@ function editClient(id) {
   byId('c-drive').value = client.drive || '';
   byId('c-contact').value = client.contact || '';
   byId('c-email').value = client.email || '';
-  byId('c-fee').value = client.fee || '';
-  byId('c-paper-fee').value = client.paperFee || '';
-  byId('c-actual-fee').value = client.actualFee || '';
   byId('c-project-start').value = client.projectStartDate || '';
   byId('c-project-end').value = client.projectEndDate || '';
   byId('client-timeline-list').innerHTML = '';
@@ -2713,6 +2711,40 @@ function editClient(id) {
   (client.timeline || []).forEach((item) => addTimelineRow(item));
   updateClientFormVisibility();
   openModal('client-modal');
+}
+
+function openClientFinances() {
+  if (!canViewGoals() || currentPage !== 'goals') return;
+  financeEditor ||= createClientFinanceEditor({
+    root:byId('client-finance-modal'),
+    getContext:()=>canViewGoals() ? {userId:CURRENT_USER.id,clients:DB.clients,entries:financeEntries} : null,
+    isProject:client=>isProjectType(client.type,client.billingModel),
+    onSave:saveClientFinances,
+  });
+  if (financeEditor.open()) {
+    openModal('client-finance-modal');
+    byId('finance-client').focus();
+  }
+}
+
+async function saveClientFinances(id, expected, amounts) {
+  const actor = CURRENT_USER?.id, epoch = authEpoch;
+  const stillAdmin = () => isAdmin() && CURRENT_USER.id === actor && authEpoch === epoch;
+  if (!stillAdmin()) return;
+  const session = await ensureSession();
+  if (!stillAdmin() || session.user.id !== actor) throw new Error('Account changed. Reopen Client finances.');
+  await rpc('update_client_finances',{p_client:id,p_expected:expected,p_amounts:amounts});
+  if (!stillAdmin()) return;
+  financeEditor.reset();
+  try {
+    await loadWorkspace();
+    if (stillAdmin()) {
+      renderAll();
+      showToast('Client finances saved','success');
+    }
+  } catch (error) {
+    if (stillAdmin()) showToast('Client finances saved. Refresh to see the updated totals.','success');
+  }
 }
 
 async function saveClient() {
@@ -2741,15 +2773,11 @@ async function saveClient() {
     drive: byId('c-drive').value.trim(),
     contact: byId('c-contact').value.trim(),
     email: byId('c-email').value.trim(),
-    fee: parseFloat(byId('c-fee').value || '0') || 0,
-    paper_fee: parseFloat(byId('c-paper-fee').value || '0') || 0,
-    actual_fee: parseFloat(byId('c-actual-fee').value || '0') || 0,
     project_start_date: byId('c-project-start').value || null,
     project_end_date: byId('c-project-end').value || null,
     timeline: collectTimelineRows(),
     sort_order: DB.clients.find((entry) => entry.id === id)?.sortOrder || (DB.clients.length + 1),
   };
-  if (!isAdmin()) ['fee','paper_fee','actual_fee'].forEach((key) => delete client[key]);
   pendingSaves.add('client');
   let committed = false;
   try {
@@ -2821,7 +2849,6 @@ function editUser(id) {
   byId('u-email').value = user.email || '';
   byId('u-role').value = user.role;
   byId('u-color').value = user.color || '#6eb5ff';
-  byId('u-view-goals').checked = Boolean(getUserPermissions(user).viewGoals);
   byId('u-email-reminders').checked = user.emailReminders !== false;
   byId('u-approved').checked = user.approved;
   const checks = byId('u-clients-checkboxes');
@@ -2850,7 +2877,7 @@ async function saveUser() {
   }
   const clientChecks = [...document.querySelectorAll('#u-clients-checkboxes input:checked')].map((el) => el.value);
   const role = byId('u-role').value;
-  const permissions = { viewGoals: byId('u-view-goals').checked || role === 'admin' };
+  const permissions = {...DB.users.find(user=>user.id===editId)?.permissions,viewGoals:role === 'admin'};
   const previousRole=DB.users.find(user=>user.id===editId)?.role;
   if(!isStaffRole(previousRole)||!isStaffRole(role)){showToast('Only staff accounts can be edited here.','error');return;}
   if(role!==previousRole&&!confirm('Change the role and permissions for this staff account?'))return;
@@ -3347,7 +3374,11 @@ async function exportData() {
   try {
     const ideas=await createIdeaRepository(supabase,ensureSession).listForExport(actor);
     if (!stillAdmin()) return;
-    const blob = new Blob([JSON.stringify({...DB,ideas}, null, 2)], { type: 'application/json' });
+    const clients = DB.clients.map(client=>{
+      const amounts = financeEntries.get(client.id);
+      return amounts ? {...client,fee:amounts.fee,paperFee:amounts.paper_fee,actualFee:amounts.actual_fee} : client;
+    });
+    const blob = new Blob([JSON.stringify({...DB,clients,ideas}, null, 2)], { type: 'application/json' });
     const link = document.createElement('a');
     const url = URL.createObjectURL(blob);
     link.href = url;
@@ -3374,7 +3405,6 @@ function initApp() {
 
   updateMonthDisplay();
   buildNavClientList();
-  byId('nav-goals-item').style.display = canViewGoals() ? '' : 'none';
   if (byId('nav-guidelines-item')) byId('nav-guidelines-item').style.display = visibleClients().length ? '' : 'none';
   restoreFocusTimer();
 
@@ -3391,12 +3421,20 @@ function initApp() {
     button.style.display = isAdmin() ? '' : 'none';
   });
 
-  const saved=workspaceLocation.read(user.id);
-  if (!saved || !showPage(saved.page,saved)) showPage(user.role==='team'?'mywork':'dashboard');
+  const lastPage=workspaceLocation.read(user.id);
+  const saved=['week','month'].includes(lastPage?.page) ? {page:'tasks',taskView:lastPage.page} : lastPage;
+  if (!saved || !showPage(saved.page,{...saved,historyMode:'replace'})) showPage(defaultWorkspacePage(),{historyMode:'replace'});
 }
 
 function bindBaseEvents() {
   bindTheme(document,()=>localStorage);
+  window.addEventListener('popstate',event=>{
+    if (!isInternalUser() || recoveringPassword || !byId('app').classList.contains('active')) return;
+    workspaceHistory.restore(CURRENT_USER.id,event.state,location=>{
+      const options = {...location,historyMode:'replace'};
+      return showPage(knownPage(location?.page) ? location.page : defaultWorkspacePage(),options);
+    });
+  });
   document.querySelectorAll('[data-workspace-area]').forEach(button=>button.addEventListener('click',()=>{
     if(button.dataset.workspaceArea==='studio' && currentPage!=='studio'){
       showPage('studio',{clientId:currentPage==='client-ideas'?clientIdeas?.clientId:undefined});
@@ -3432,6 +3470,10 @@ function bindBaseEvents() {
     }
   });
   document.addEventListener('change',event=>{
+    if(event.target.id==='task-scope' && currentPage==='tasks') {
+      activeTaskView=taskViewOrDefault(event.target.value);
+      renderTasksPage();renderFilterBar();rememberWorkspaceLocation('push');
+    }
     if(event.target.matches('#c-type,#c-billing-model'))updateClientFormVisibility();
     if(event.target.matches('#client-directory-filter'))renderClients();
   });
@@ -3534,6 +3576,7 @@ Object.assign(window, {
   cyclePriority,
   moveMyTask,
   openClientModal,
+  openClientFinances,
   editClient,
   saveClient,
   deleteClient,

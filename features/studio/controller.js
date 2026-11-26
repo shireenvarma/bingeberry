@@ -1,5 +1,5 @@
 import {localDate} from '../../app-utils.js';
-import {calendarMonth,isPlanningDate,planningDateLabel,shiftMonth} from './model.js';
+import {artworkExtension,calendarMonth,isPlanningDate,planningDateLabel,shiftMonth} from './model.js';
 import {studioDrawer,studioWorkspace} from './view.js';
 import {bindFeedDrag} from './feed-drag.js';
 
@@ -17,6 +17,7 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
   let actor,clientId='',month=today().slice(0,7),view='calendar',listVersion=0,detailVersion=0;
   let rows=[],images={},loading=false,busy=false,editing=false,detail=null,lastFocused=null,error='';
   let gridPage=0,hasMore=false,gridEditing=false,moving=false,gridNotice='';
+  let previewUrl='',savedCover='';
   const context=()=>getContext();
   const visible=()=>context().clients.some(client=>client.id===clientId);
   const isCurrent=()=>!options.signal.aborted && context().userId===actor && visible();
@@ -65,9 +66,15 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
       }
     }
   }
+  function clearPreview() {
+    if(previewUrl)browser.URL.revokeObjectURL(previewUrl);
+    previewUrl='';
+  }
   function paintDrawer(message='') {
+    clearPreview();
     drawer.innerHTML=studioDrawer({detail,editing,canReview:canReview(),canEdit:canEdit(detail?.post),
       nameFor:context().nameFor,error:message});
+    savedCover=drawer.querySelector('[data-studio-preview] img')?.getAttribute('src') || '';
     syncUnloadWarning();
   }
   function showDrawer() {
@@ -77,6 +84,7 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
     const postId=detail?.post?.id;
     detailVersion++;busy=false;editing=false;detail=null;
     if (drawer.open) drawer.close();
+    clearPreview();
     drawer.replaceChildren();
     syncUnloadWarning();
     if(lastFocused) {
@@ -220,6 +228,21 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
     if(data.studioAction)void load();
   },options);
   for(const name of ['input','change'])drawer.addEventListener(name,syncUnloadWarning,options);
+  drawer.addEventListener('change',event=>{
+    const preview=drawer.querySelector('[data-studio-preview]');
+    if(!preview)return;
+    if(event.target.name==='kind')preview.dataset.format=event.target.value;
+    if(event.target.name==='artwork'){
+      clearPreview();
+      const file=event.target.files[0];
+      if(artworkExtension(file))previewUrl=browser.URL.createObjectURL(file);
+      const src=previewUrl || savedCover;
+      const img=preview.querySelector('img');
+      if(src)img.src=src;
+      else img.removeAttribute('src');
+      preview.hidden=!src;
+    }
+  },options);
   drawer.addEventListener('cancel',event=>{event.preventDefault();requestClose();},options);
   drawer.addEventListener('click',event=>{
     if(busy)return;
@@ -260,6 +283,12 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
   },options);
   return {
     get location() {return {clientId,month,view};},
+    canLeave() {
+      if (!drawer.open) return true;
+      if (busy || !discardChanges()) return false;
+      closeDrawer();
+      return true;
+    },
     show(preferred,{refresh=false,restore}={}) {
       const {userId,clients}=context();
       const requested=preferred || restore?.clientId || clientId;

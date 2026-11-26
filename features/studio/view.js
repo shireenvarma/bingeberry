@@ -1,6 +1,6 @@
 import {escapeTaskText as e} from '../../task-content.js';
 import {safeUrl} from '../../app-utils.js';
-import {calendarMonth,FEED_PAGE_SIZE,planningDateLabel,shiftMonth} from './model.js';
+import {calendarMonth,FEED_FORMATS,FEED_PAGE_SIZE,planningDateLabel,shiftMonth} from './model.js';
 
 export const STATUS={
   draft:'Draft',in_review:'Internal review',changes_requested:'Changes requested',ready_to_send:'Ready to send',
@@ -11,7 +11,12 @@ const activityLabels={
   sent_to_client:'Sent to client',client_changes_recorded:'Client changes recorded',client_approval_recorded:'Client approval recorded',
   marked_posted:'Marked as posted',rescheduled:'Rescheduled',
 };
-const kindName=kind=>kind==='story'?'Story':'Post';
+const kindName=kind=>kind==='story'?'Story':FEED_FORMATS[kind] || 'Post';
+const formatIcons={
+  reel:'<rect x="3" y="3" width="14" height="14" rx="3"/><path d="M3 8h14M6 3l3 5m2-5 3 5"/><path d="m9 11 4 2.5L9 16z" fill="currentColor" stroke="none"/>',
+  carousel:'<path d="M7 4h8a2 2 0 0 1 2 2v8"/><rect x="3" y="7" width="10" height="10" rx="2"/>',
+};
+const formatBadge=kind=>Object.hasOwn(formatIcons,kind)?`<span class="studio-format-badge" data-format-badge="${kind}" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5">${formatIcons[kind]}</svg></span>`:'';
 const calendarIcon='<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="5" width="14" height="12" rx="2"/><path d="M3 9h14M7 3v4m6-4v4"/></svg>';
 const feedIcon='<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M3 10h14M10 3v14"/></svg>';
 const mark=(className,contents)=>`<span class="${className}">${contents}</span>`;
@@ -27,8 +32,9 @@ function feedGrid(rows,images,canMove) {
       <span class="studio-feed-plus" aria-hidden="true">+</span><span>Add post</span>
     </button>`;
     return `<button class="studio-feed-tile" type="button" data-studio-feed-tile="${e(row.id)}"
-      data-studio-open="${e(row.id)}" aria-label="Post: ${e(row.title)}" aria-describedby="studio-tile-state-${i}"${canMove(row)?' data-studio-movable aria-keyshortcuts="M"':''}>
+      data-studio-open="${e(row.id)}" data-format="${e(row.kind)}" aria-label="${kindName(row.kind)}: ${e(row.title)}" aria-describedby="studio-tile-state-${i}"${canMove(row)?' data-studio-movable aria-keyshortcuts="M"':''}>
       ${art(images[row.artwork],row.kind)}
+      ${formatBadge(row.kind)}
       <span class="studio-feed-caption"><i class="studio-dot" data-stage="${e(row.status)}" aria-hidden="true"></i><span>${e(row.title)}</span></span>
       <span class="sr-only" id="studio-tile-state-${i}">${STATUS[row.status] || 'Draft'} &middot; ${planningDateLabel(row.planned_on)}</span>
     </button>`;
@@ -124,6 +130,7 @@ function workflowDecision(status,canReview,canEdit) {
 
 export function studioDrawer({detail,editing,canReview,canEdit,nameFor=()=>null,error=''}) {
   const {post,feedback=[],image,fromGrid=false,reschedule=false}=detail||{};
+  const cover= safeUrl(image);
   const close='<button type="button" class="studio-quiet studio-close" data-studio-action="close" aria-label="Close content">&times;</button>';
   const heading=editing?(reschedule?'Reschedule post':post?.version?'Edit content':fromGrid?'New post':'Plan content'):post?.title||'Content';
   return `<header class="studio-drawer-head"><div><p class="studio-kicker">${e(post?kindName(post.kind):'Studio')}</p>
@@ -134,12 +141,16 @@ export function studioDrawer({detail,editing,canReview,canEdit,nameFor=()=>null,
         ${reschedule?'<p class="studio-note">This tile has no date. Choose a planned date to move the post.</p>':''}
         <label>Title<input name="title" maxlength="140" required value="${e(post.title)}" placeholder="Spring menu launch"></label>
         <div class="studio-fields">
-          ${fromGrid?'<div class="studio-fixed-format">Format <span>Instagram post</span><input type="hidden" name="kind" value="post"></div>':
-            `<label>Format<select name="kind" aria-label="Format"><option value="post"${post.kind==='post'?' selected':''}>Instagram post</option><option value="story"${post.kind==='story'?' selected':''}>Instagram story</option></select></label>`}
+          <label>Format<select name="kind" aria-label="Format">${Object.entries(FEED_FORMATS).map(([kind,label])=>
+            `<option value="${kind}"${post.kind===kind?' selected':''}>${label}</option>`).join('')}
+            ${post.kind==='story'?'<option value="story" selected>Legacy story</option>':''}</select></label>
           <label>Planned date<input type="date" name="date" min="0001-01-01" max="9999-12-31" required value="${e(post.planned_on)}"></label>
         </div>
-        <label>Artwork <small>JPG, PNG or WebP up to 6 MB</small><input type="file" name="artwork" accept="image/jpeg,image/png,image/webp"></label>
-        ${image?`<div class="studio-edit-thumb">${art(image,post.kind)}</div>`:''}
+        <label>Artwork <small>Cover image only. JPG, PNG or WebP up to 6 MB.</small><input type="file" name="artwork" accept="image/jpeg,image/png,image/webp"></label>
+        <div class="studio-edit-thumb" data-studio-preview data-format="${e(post.kind)}"${cover==='#'?' hidden':''}>
+          <img alt="Cover preview"${cover==='#'?'':` src="${cover}"`}>
+          ${formatBadge('reel')}${formatBadge('carousel')}
+        </div>
         <label>Caption<textarea name="caption" rows="5" maxlength="5000" placeholder="Write the copy the client will review">${e(post.caption)}</textarea></label>
         ${post.status && post.status!=='draft'?'<p class="studio-note">Saving an edit returns this item to Draft. Send it for review again when ready.</p>':''}
         <div class="studio-controls"><button class="studio-primary" type="submit">Save draft</button>
@@ -147,7 +158,7 @@ export function studioDrawer({detail,editing,canReview,canEdit,nameFor=()=>null,
         </div>
       </form>`:`
         <div class="studio-post-meta">${statusPill(post.status)}<span>${planningDateLabel(post.planned_on)}</span></div>
-        <div class="studio-artwork${post.kind==='story'?' studio-artwork-story':''}">${art(image,post.kind)}</div>
+        <div class="studio-artwork${post.kind==='story'?' studio-artwork-story':''}" data-format="${e(post.kind)}">${art(image,post.kind)}${formatBadge(post.kind)}</div>
         ${post.caption?`<section class="studio-caption"><h3>Caption</h3><p>${e(post.caption)}</p></section>`:''}
         ${canEdit?`<div class="studio-controls">
           ${post.status!=='posted'?'<button class="studio-quiet" type="button" data-studio-action="edit">Edit content</button>':''}

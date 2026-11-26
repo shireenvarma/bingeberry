@@ -130,10 +130,6 @@ button,input,select,textarea{font-family:inherit;font-size:inherit;}
 .btn-danger:hover { background:rgba(255,127,110,0.2); }
 .btn-sm { padding:5px 12px;font-size:12px; }
 .btn-icon { width:32px;height:32px;padding:0;justify-content:center;align-items:center;display:inline-flex; }
-.btn-icon.btn-reorder { color:var(--muted); }
-.btn-icon.btn-reorder:hover { color:var(--text); }
-.drag-handle { cursor:grab; letter-spacing:-0.18em; padding-right:5px; }
-.drag-handle:active { cursor:grabbing; }
 .task-actions { display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap; }
 
 /* ─── CARDS ───────────────────────────────── */
@@ -331,7 +327,9 @@ button,input,select,textarea{font-family:inherit;font-size:inherit;}
 .table-tools-label { font-size:10px;font-family:'DM Mono',monospace;color:var(--muted);text-transform:uppercase;letter-spacing:0.12em; }
 .table-tools .form-control { width:auto;min-width:180px; }
 .table-tools-note { font-size:12px;color:var(--muted); }
-.task-row-draggable { transition:background 0.12s ease, border-color 0.12s ease; }
+:is(.board-card, .task-table tr)[draggable="true"] { cursor:grab;user-select:none;-webkit-touch-callout:none; }
+:is(.board-card, .task-table tr)[draggable="true"]:active { cursor:grabbing; }
+.board-move { cursor:pointer; }
 .task-row-drag-source td { opacity:0.42; }
 .task-row-drop-before td { box-shadow: inset 0 2px 0 var(--lime); }
 .task-row-drop-after td { box-shadow: inset 0 -2px 0 var(--lime); }
@@ -514,23 +512,9 @@ textarea.form-control { resize:vertical;min-height:70px; }
         <details class="nav-group" data-nav-group="work" data-default-open="true" open>
           <summary>Work</summary>
           <button class="nav-item" data-page="mywork">My Work</button>
-          <details class="nav-group nav-subgroup" data-nav-group="tasks" data-default-open="true" open>
-            <summary>Tasks</summary>
-            <button class="nav-item" data-page="tasks" data-task-view="all">All Tasks<span class="nav-count" id="nc-all">0</span></button>
-            <button class="nav-item" data-page="tasks" data-task-view="today">Today</button>
-            <button class="nav-item" data-page="tasks" data-task-view="week">This Week</button>
-            <button class="nav-item" data-page="tasks" data-task-view="month">This Month</button>
-            <button class="nav-item" id="nav-overdue" data-page="tasks" data-task-view="overdue">Overdue<span class="nav-count alert" id="nc-overdue" style="display:none">0</span></button>
-            <button class="nav-item" data-page="tasks" data-task-view="priority">High Priority</button>
-          </details>
-          <details class="nav-group nav-subgroup" data-nav-group="planning">
-            <summary>Planning</summary>
-            <button class="nav-item" data-page="week">Weekly Planner</button>
-            <button class="nav-item" data-page="month">Monthly Planner</button>
-            <button class="nav-item" data-page="monthly">Monthly Checklist</button>
-          </details>
+          <button class="nav-item" data-page="tasks">Tasks<span class="nav-count" id="nc-all">0</span></button>
+          <button class="nav-item" data-page="monthly">Monthly Checklist</button>
           <button class="nav-item" data-page="recurring">Recurring Work</button>
-          <button class="nav-item" id="nav-goals-item" data-page="goals">Business Goals</button>
         </details>
         <button class="nav-item" data-page="clients">Clients</button>
         <details class="nav-group" data-nav-group="tools">
@@ -541,6 +525,7 @@ textarea.form-control { resize:vertical;min-height:70px; }
         </div>
         <div class="studio-sidebar"><strong>Content planning</strong>Plan posts and stories, preview the feed, and get approvals.</div>
         <div class="nav-workspace-footer">
+          <button class="nav-item" id="nav-goals-item" data-page="goals" hidden>Business Goals</button>
           <button class="nav-item" data-page="team">People &amp; access</button>
           <button class="nav-item" data-page="settings">Settings</button>
           <button class="nav-item theme-choice" type="button" data-theme-toggle>Dark mode</button>
@@ -581,6 +566,11 @@ textarea.form-control { resize:vertical;min-height:70px; }
         <div class="mobile-task-summary" style="display:none"><button type="button" id="mobile-filter-toggle" class="btn btn-ghost" aria-expanded="false" aria-controls="filter-bar" onclick="toggleMobileFilters()">Filters</button><span id="mobile-task-count"></span></div>
         <div class="filter-bar" id="filter-bar"></div>
         <div class="task-view-toolbar">
+          <label class="task-scope">Show <select id="task-scope" class="form-control" aria-label="Task scope">
+            <option value="all">All tasks</option><option value="today">Today</option>
+            <option value="week">This week</option><option value="month">This month</option>
+            <option value="overdue">Overdue</option><option value="priority">High priority</option>
+          </select></label>
           <div class="task-view-switch" role="group" aria-label="Task view">
             <button type="button" id="task-view-table" aria-pressed="true" onclick="setTaskLayout('table')">Table</button>
             <button type="button" id="task-view-board" aria-pressed="false" onclick="setTaskLayout('board')">Board</button>
@@ -593,7 +583,7 @@ textarea.form-control { resize:vertical;min-height:70px; }
         <div class="task-selection-tools" id="task-selection-tools" hidden></div>
         <div class="task-wrap"><table class="task-table"><thead><tr><th></th><th>Task / Brief</th><th>Brands</th><th>Type</th><th>Assigned</th><th>Due</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody id="main-task-body"></tbody></table></div>
         </div>
-        <p id="mobile-board-hint" class="panel-note" style="display:none" hidden>Swipe across columns. Use a card's Move to menu to change its status.</p>
+        <p id="mobile-board-hint" class="panel-note" style="display:none" hidden>Swipe across columns. To move a task, press and hold its card or use Move to.</p>
         <div class="task-board" id="task-board" aria-label="Tasks by status" hidden></div>
         <p class="sr-only" id="task-board-message" role="status" aria-live="polite"></p>
       </div>
@@ -623,7 +613,10 @@ textarea.form-control { resize:vertical;min-height:70px; }
 
       <!-- ── GOALS ── -->
       <div class="page" id="page-goals">
-        <div class="page-header"><h2>Business Goals</h2><button class="btn btn-primary" onclick="openGoalModal()">+ Add Goal</button></div>
+        <div class="page-header"><h2>Business Goals</h2><div class="task-actions">
+          <button class="btn btn-ghost" type="button" onclick="openClientFinances()">Client finances</button>
+          <button class="btn btn-primary" onclick="openGoalModal()">+ Add Goal</button>
+        </div></div>
         <div class="goals-grid" id="goals-grid"></div>
       </div>
 
@@ -909,20 +902,6 @@ textarea.form-control { resize:vertical;min-height:70px; }
         <label class="form-label">Contact Email</label>
         <input class="form-control" id="c-email" placeholder="client@email.com">
       </div>
-      <div class="form-group">
-        <label class="form-label" id="c-fee-label">Monthly Retainer Fee (₹)</label>
-        <input class="form-control" id="c-fee" type="number" placeholder="e.g. 50000">
-      </div>
-      <div class="form-row">
-        <div class="form-group">
-          <label class="form-label">On-paper Revenue (₹)</label>
-          <input class="form-control" id="c-paper-fee" type="number" placeholder="Expected amount">
-        </div>
-        <div class="form-group">
-          <label class="form-label">Actual Revenue (₹)</label>
-          <input class="form-control" id="c-actual-fee" type="number" placeholder="Real amount received">
-        </div>
-      </div>
     </div>
     <div class="modal-footer">
       <button class="btn btn-ghost" onclick="closeModal('client-modal')">Cancel</button>
@@ -930,6 +909,41 @@ textarea.form-control { resize:vertical;min-height:70px; }
       <button class="btn btn-primary" onclick="saveClient()">Save Client</button>
     </div>
   </div>
+</div>
+
+<div class="overlay" id="client-finance-modal">
+  <form class="modal" role="dialog" aria-modal="true" aria-labelledby="client-finance-title">
+    <div class="modal-head">
+      <h2 class="modal-title" id="client-finance-title">Client finances</h2>
+      <button class="modal-close" type="button" aria-label="Close client finances" onclick="closeModal('client-finance-modal')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p class="panel-note">Only admins can see or edit these amounts.</p>
+      <div class="form-group">
+        <label class="form-label" for="finance-client">Client</label>
+        <select class="form-control" id="finance-client" name="client"></select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="finance-fee" data-finance-fee-label>Monthly Retainer Fee (₹)</label>
+        <input class="form-control" id="finance-fee" name="fee" type="number" step="any" required>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label class="form-label" for="finance-paper">On-paper Revenue (₹)</label>
+          <input class="form-control" id="finance-paper" name="paper_fee" type="number" step="any" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="finance-actual">Actual Revenue (₹)</label>
+          <input class="form-control" id="finance-actual" name="actual_fee" type="number" step="any" required>
+        </div>
+      </div>
+      <p class="panel-note" role="status"></p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" type="button" onclick="closeModal('client-finance-modal')">Cancel</button>
+      <button class="btn btn-primary" name="save" type="submit">Save finances</button>
+    </div>
+  </form>
 </div>
 
 <!-- Add User Modal -->
@@ -971,10 +985,6 @@ textarea.form-control { resize:vertical;min-height:70px; }
         <div id="u-clients-checkboxes" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px;"></div>
       </div>
       <div class="form-row">
-        <div class="form-group">
-          <label class="form-label">Permissions</label>
-          <label style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" id="u-view-goals" class="ck"> Can view business goals</label>
-        </div>
         <div class="form-group">
           <label class="form-label">Notifications</label>
           <label style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" id="u-email-reminders" class="ck" checked> Email reminders enabled</label>

@@ -56,21 +56,30 @@ const fakeClient = `const createClient=()=>{const ideas=new Map(),posts=new Map(
     from_client:false,created_by:'qa-user',created_at:new Date().toISOString()});return {};
   }
   if(name==='delete_content_idea'){ideas.delete(args.p_id);return {data:null};}
+  if(name==='reorder_tasks'){
+   args.p_ids.forEach((id,index)=>{DB.tasks.find(task=>task.id===id).sortOrder=index+1;});
+   return {data:null};
+  }
+  if(name==='update_client_finances'){
+   if(CURRENT_USER?.role!=='admin')return {error:{message:'Only admins can manage client finances'}};
+   financeEntries.set(args.p_client,args.p_amounts);syncRevenueGoal();return {data:null};
+  }
   if(name==='remove_workspace_account')return {data:{id:args.p_user,removed_at:new Date().toISOString(),updated_at:new Date().toISOString()}};
   return {error:{message:'Unexpected fixture RPC'}};
  },
  from:table=>{
-  let patch={},id,kind,first,last,postId,filterId,status;
+  let patch={},id,kinds,first,last,postId,filterId,status;
   const sort=[];
   const rows=()=>[...(table==='studio_posts'?posts:table==='content_items'?ideas:new Map()).values()]
-   .filter(item=>!item.archived_at&&(id===undefined||item.client_id===id)&&(!filterId||item.id===filterId)&&(!kind||item.kind===kind)
+   .filter(item=>!item.archived_at&&(id===undefined||item.client_id===id)&&(!filterId||item.id===filterId)&&(!kinds||kinds.includes(item.kind))
     &&(!first||item.planned_on>=first)&&(!last||item.planned_on<=last)&&(!status||item.status===status))
    .sort((a,b)=>{
     for(const [key,sign] of sort){const result=String(a[key]??'').localeCompare(String(b[key]??''));if(result)return result*sign;}
     return 0;
    });
   const query={update:value=>{patch=value;return query;},eq:(key,value)=>{if(key==='client_id'||(key==='id'&&table!=='studio_posts'))id=value;
-   if(key==='kind')kind=value;if(key==='status')status=value;if(key==='id'&&table==='studio_posts')filterId=value;if(key==='post_id')postId=value;return query;},
+   if(key==='status')status=value;if(key==='id'&&table==='studio_posts')filterId=value;if(key==='post_id')postId=value;return query;},
+   in:(key,values)=>{if(key==='kind')kinds=values;return query;},
    select:()=>table==='tasks'?Promise.resolve({data:[{...mapTaskToRow(DB.tasks.find(task=>task.id===id)),...patch,updated_at:new Date().toISOString()}],error:null}):query,
    gte:(_key,value)=>{first=value;return query;},lte:(_key,value)=>{last=value;return query;},
    order:(key,options)=>{sort.push([key,options?.ascending===false?-1:1]);return query;},
@@ -84,6 +93,7 @@ DB.users=[CURRENT_USER,{id:'teammate',name:'A teammate with a longer display nam
  {id:'former-staff',name:'Former staff member',role:'team',clients:[],approved:true,updatedAt:'2026-11-23T00:00:00Z'},
  {id:'client-contact',name:'Client Contact',email:'contact@example.com',role:'client',clients:[],approved:true}];
 DB.clients=[{id:'brand',name:'Caffena Seasonal Campaign',type:'Branding',color:'#ffb547',sortOrder:1,paperFee:0,actualFee:0,timeline:[],guidelines:'Brand guidelines and campaign context. '.repeat(20),contact:'Client contact',email:'marketing@example.com',drive:'https://example.com/references'}];
+financeEntries.set('brand',{fee:83000,paper_fee:80000,actual_fee:75000});
 DB.tasks=['todo','progress','review','blocked','done'].map((status,i)=>({id:'task-'+i,name:i?'Launch campaign asset '+i:'Build a complete content calendar for the upcoming seasonal campaign',brief:'Campaign objective and deliverables. '.repeat(150),clientIds:['brand'],assignedIds:['qa-user','teammate'],type:'Branding',status,priority:'High',due:todayStr,sortOrder:i+1,updatedAt:'2026-11-13T00:00:00Z',refs:'https://pin.it/concept,https://pinterest.com/pin/reference'}));
 DB.recurring=[{...DB.tasks[0],repeatType:'monthly',anchorDate:todayStr}];
 loadWorkspace=async()=>{
@@ -99,7 +109,12 @@ if(new URLSearchParams(window.location.search).has('restore-navigation')){
 } else {
  bindBaseEvents();showApp();initApp();showPage('tasks');
 }
-window.__mobileQA={setPage:showPage,setRole:role=>{CURRENT_USER.role=role;renderTasksPage();},setTimer:()=>{focusTimerState={...focusTimerState,running:true,remainingMs:72*3600000,endsAt:Date.now()+72*3600000};setFocusRunningView('floating');showPage('tasks');},stopTimer:()=>{focusTimerState.running=false;renderAll();},showAuth:mode=>{showAuthScreen();setAuthMode(mode);},confirmEmail:()=>openSignupConfirmation('a-teammate-with-a-long-email-address@example.com'),
+window.__mobileQA={setPage:showPage,setRole:(role,viewGoals=false)=>{CURRENT_USER.role=role;CURRENT_USER.permissions={viewGoals};renderAll();},setTimer:()=>{focusTimerState={...focusTimerState,running:true,remainingMs:72*3600000,endsAt:Date.now()+72*3600000};setFocusRunningView('floating');showPage('tasks');},stopTimer:()=>{focusTimerState.running=false;renderAll();},showAuth:mode=>{showAuthScreen();setAuthMode(mode);},confirmEmail:()=>openSignupConfirmation('a-teammate-with-a-long-email-address@example.com'),
+ seedLegacyStory:async()=>{
+  const prefix=localDate().slice(0,8);
+  await supabase.rpc('save_studio_post',{p_id:'legacy-story',p_client:'brand',p_title:'Private story',p_date:prefix+'14',p_caption:'',p_kind:'story',p_version:0});
+  return prefix;
+ },
  seedGrid:async()=>{
   const now=new Date();
   const add=(id,title,date)=>supabase.rpc('save_studio_post',{p_id:id,p_client:'brand',p_title:title,p_date:date,p_caption:'',p_kind:'post',p_version:0});
@@ -169,17 +184,12 @@ try {
     const save=page.getByRole('button',{name:'Save draft',exact:true});
     const date=page.getByLabel('Planned date',{exact:true});
     const postTitle='Spring launch';
-    const postButton=page.getByRole('button',{name:'Post: '+postTitle,exact:true});
+    const kind=width===430?'carousel':'reel';
+    const formatLabel=kind==='reel'?'Reel':'Carousel';
+    const postButton=page.getByRole('button',{name:formatLabel+': '+postTitle,exact:true});
     const grid=page.getByRole('group',{name:'Feed post tiles'});
     const showGrid=page.getByRole('button',{name:'Instagram grid',exact:true});
-    await page.getByRole('button',{name:'+ New content',exact:true}).click();
-    await page.getByLabel('Title',{exact:true}).fill('Private story');
-    await page.getByLabel('Format',{exact:true}).selectOption('story');
-    const datePrefix=(await date.inputValue()).slice(0,8);
-    await date.fill(datePrefix+'14');
-    await save.click();
-    await page.getByRole('heading',{name:'Private story',exact:true}).waitFor();
-    await close.click();
+    const datePrefix=await page.evaluate(()=>window.__mobileQA.seedLegacyStory());
     await showGrid.click();
     const emptyTile=grid.getByRole('button',{name:'Add post, tile 5',exact:true});
     await emptyTile.waitFor();
@@ -191,7 +201,12 @@ try {
     assert.equal(await page.locator('dialog[open]').evaluate(el=>el.ownerDocument.activeElement.name),'artwork');
     await page.getByLabel('Title',{exact:true}).fill(postTitle);
     await page.getByLabel('Caption',{exact:true}).fill('This caption will be reviewed.');
+    const format=page.getByLabel('Format',{exact:true});
+    assert.deepEqual(await format.locator('option').evaluateAll(options=>options.map(option=>option.value)),['post','reel','carousel']);
+    await format.selectOption(kind);
     await page.locator('[name="artwork"]').setInputFiles(path.join(root,'assets/bingeberry-mark.png'));
+    assert.equal(await page.locator(`[data-studio-preview] [data-format-badge="${kind}"]`).isVisible(),true);
+    assert.match(await page.locator('[data-studio-preview] img').getAttribute('src'),/^blob:/);
     assert.equal(await date.inputValue(),'');
     await save.click();
     assert.equal(await date.evaluate(el=>el.validity.valueMissing),true);
@@ -201,6 +216,7 @@ try {
     await page.locator('dialog[open] .studio-artwork img').waitFor();
     await close.click();
     const gridId=await postButton.getAttribute('data-studio-open');
+    assert.equal(await postButton.locator(`[data-format-badge="${kind}"]`).isVisible(),true);
     assert.equal(await grid.locator('[data-studio-feed-tile]').count(),9);
     await page.getByRole('button',{name:'Calendar',exact:true}).click();
     assert.equal(await postButton.getAttribute('data-studio-open'),gridId);
@@ -251,7 +267,7 @@ try {
     const calendarView=page.getByRole('button',{name:'Calendar',exact:true});
     const anchor=page.getByRole('button',{name:'Post: Swap with this post',exact:true});
     const movable=page.getByRole('button',{name:'Post: Move this post',exact:true});
-    const posted=page.getByRole('button',{name:'Post: Spring launch',exact:true});
+    const posted=page.getByRole('button',{name:'Reel: Spring launch',exact:true});
     const close=page.getByRole('button',{name:'Close content',exact:true});
     const point=async tile=>{
       const box=await tile.boundingBox();
@@ -284,15 +300,24 @@ try {
       await movable.press('m');await anchor.press('Enter');
     } else if(width===390){
       await page.setViewportSize({width,height:520});
-      await image.scrollIntoViewIfNeeded();
-      const scrollTop=await page.locator('#main-content').evaluate(el=>el.scrollTop);
-      const start=await point(image);
-      await touchWith(async touch=>{
-        await touch('touchStart',[start]);
-        await touch('touchMove',[{x:start.x,y:start.y-82}]);
-        await touch('touchEnd',[]);
+      const swipe=await movable.evaluate(async tile=>{
+        tile.scrollIntoView({block:'center',behavior:'instant'});
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const main=document.getElementById('main-content');
+        const bounds=tile.getBoundingClientRect(),panel=main.getBoundingClientRect();
+        const top=Math.max(bounds.top,panel.top),bottom=Math.min(bounds.bottom,panel.bottom,innerHeight);
+        const before=main.scrollTop;
+        const distance=main.scrollHeight-main.clientHeight-before>50?-75:75;
+        return {x:bounds.left+bounds.width/2,y:(top+bottom)/2,before,distance,visible:bottom>top};
       });
-      await page.waitForFunction(before=>document.getElementById('main-content').scrollTop>before,scrollTop);
+      assert.equal(swipe.visible,true,JSON.stringify(swipe));
+      const scrollSession=await page.context().newCDPSession(page);
+      try {
+        await scrollSession.send('Input.synthesizeScrollGesture',{
+          x:swipe.x,y:swipe.y,yDistance:swipe.distance,speed:800,gestureSourceType:'touch',preventFling:true,
+        });
+      } finally {await scrollSession.detach();}
+      await page.waitForFunction(before=>document.getElementById('main-content').scrollTop!==before,swipe.before,{timeout:3500});
       assert.equal(await movable.getAttribute('data-feed-picked'),null);
       await page.setViewportSize({width,height:844});
       await page.locator('#main-content').evaluate(el=>{
@@ -410,10 +435,11 @@ try {
     if(width===390)await page.screenshot({path:'/tmp/bingeberry-people-mobile.png',animations:'disabled'});
     assert.equal(await page.locator('#u-role [value="client"],#page-onboarding,#page-client-sharing').count(),0);
     await page.getByRole('button',{name:'Menu',exact:true}).click();
-    await page.locator('#workspace-navigation [data-task-view="today"]').click();
+    await page.locator('#workspace-navigation [data-page="tasks"]').click();
+    await page.getByLabel('Task scope').selectOption('today');
     assert.equal(await page.locator('#tasks-page-title').textContent(),'Today');
     assert.equal(await page.locator('.mobile-menu').getAttribute('aria-expanded'),'false');
-    await page.evaluate(()=>showPage('tasks'));
+    await page.getByLabel('Task scope').selectOption('all');
     await page.getByRole('button',{name:'Filters',exact:true}).click();
     await page.locator('#filter-bar [name="assigned"]').selectOption('teammate');await noOverflow(`expanded filters at ${width}px`);
     await page.getByRole('button',{name:'Filters (1 active)',exact:true}).click();
@@ -432,9 +458,41 @@ try {
     await page.locator('#mobile-quick-add').click();await page.locator('#qa-name').fill('Keep this mobile draft');
     await page.getByRole('button',{name:'Board',exact:true}).click();
     await noOverflow(`Board at ${width}px`);
-    assert.equal(await page.locator('#task-board .board-drag-handle').first().isVisible(),false);
-    await page.locator('#task-board [data-task-id="task-0"] .board-move').selectOption('review');
-    await page.locator('#task-board [data-board-status="review"] [data-task-id="task-0"]').waitFor();
+    const ownLane=page.locator('#task-board [data-board-lane="qa-user"]');
+    const peerLane=page.locator('#task-board [data-board-lane="teammate"]');
+    assert.equal(await page.locator('#task-board details[open]').count(),0);
+    assert.equal(await peerLane.locator('[data-task-id="task-0"]').isVisible(),false);
+    await peerLane.locator('summary').click();
+    assert.equal(await peerLane.locator('[data-task-id="task-0"]').isVisible(),true);
+    await peerLane.locator('summary').click();
+    await ownLane.locator('summary').click();
+    const ownCard=ownLane.locator('[data-task-id="task-0"]');
+    assert.equal(await ownCard.getAttribute('draggable'),'true');
+    assert.ok((await ownCard.boundingBox()).width>width-100,'Mobile Board cards have room for task titles');
+    if(width===390){
+      const title=ownCard.locator('[data-open-task]');
+      await title.tap();
+      await page.getByRole('button',{name:'Close task details'}).click();
+      await title.scrollIntoViewIfNeeded();
+      const box=await title.boundingBox();
+      const track=await ownLane.locator('.board-lane-columns').boundingBox();
+      const y=box.y+box.height/2;
+      const x=box.x+box.width/2;
+      const session=await page.context().newCDPSession(page);
+      const send=(type,touchPoints)=>session.send('Input.dispatchTouchEvent',{type,touchPoints});
+      try {
+        await send('touchStart',[{x,y}]);
+        await ownCard.and(page.locator('.board-drag-source')).waitFor();
+        const edge=track.x+track.width-10;
+        await send('touchMove',[{x:edge,y}]);
+        await ownLane.locator('[data-board-status="progress"].board-drop-target').waitFor({timeout:3500});
+        await send('touchEnd',[]);
+        await ownLane.locator('[data-board-status="progress"] [data-task-id="task-0"]').waitFor();
+        assert.equal(await page.locator('dialog[open]').count(),0);
+      } finally {await session.detach();}
+    }
+    await ownLane.locator('[data-task-id="task-0"] .board-move').selectOption('review');
+    await ownLane.locator('[data-board-status="review"] [data-task-id="task-0"]').waitFor();
     await page.getByRole('button',{name:'Table',exact:true}).click();
     assert.equal(await page.locator('#qa-name').inputValue(),'Keep this mobile draft');
     await page.locator('#main-task-body [data-task-id="task-0"] [data-open-task]').click();
@@ -505,6 +563,25 @@ try {
     console.log(`PASS desktop ${width}px: identical geometry; screenshots match within 0.01% raster tolerance`);
   }
   await page.setViewportSize({width:1440,height:1000});await visit();
+  const tableRow=id=>page.locator(`#main-task-body [data-task-id="${id}"]`);
+  const manualOrder=()=>page.locator('#main-task-body [data-task-id]').evaluateAll(rows=>rows.map(row=>row.dataset.taskId));
+  const rowAnchor=tableRow('task-0').locator('[data-open-task]');
+  const targetRow=tableRow('task-2');
+  const targetBox=await targetRow.boundingBox();
+  await rowAnchor.dragTo(targetRow,{targetPosition:{x:100,y:targetBox.height-8}});
+  await page.waitForFunction(()=>document.querySelector('#main-task-body [data-task-id]')?.dataset.taskId==='task-1');
+  assert.deepEqual((await manualOrder()).slice(0,3),['task-1','task-2','task-0']);
+  await rowAnchor.press('Alt+ArrowUp');
+  await page.waitForFunction(()=>document.querySelectorAll('#main-task-body [data-task-id]')[1]?.dataset.taskId==='task-0');
+  await page.getByRole('button',{name:'Board',exact:true}).click();
+  assert.equal(await page.locator('#task-board details[open]').count(),0);
+  const desktopLane=page.locator('#task-board [data-board-lane="qa-user"]');
+  await desktopLane.locator('summary').click();
+  const boardTitle=desktopLane.locator('[data-task-id="task-0"] [data-open-task]');
+  await boardTitle.dragTo(desktopLane.locator('[data-board-status="progress"] h3'));
+  await desktopLane.locator('[data-board-status="progress"] [data-task-id="task-0"]').waitFor();
+  assert.equal(await page.locator('dialog[open]').count(),0);
+  console.log('PASS desktop: drag whole table rows and Board cards, keyboard reorder, collapsed assignees');
   await page.getByRole('button',{name:'Dark mode',exact:true}).click();
   await visit();assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
   await page.getByRole('button',{name:'Light mode',exact:true}).click();
@@ -528,19 +605,28 @@ try {
   await gridTiles.getByRole('button',{name:'Post: Previous month post',exact:true}).waitFor();
   assert.equal(await nextGrid.count(),0);
   await page.getByRole('button',{name:'Next month',exact:true}).click();
-  await gridTiles.getByRole('button',{name:'Post: Spring launch',exact:true}).waitFor();
+  await gridTiles.getByRole('button',{name:'Reel: Spring launch',exact:true}).waitFor();
   assert.equal(await nextGrid.isEnabled(),true);
 
   page=await desktop.newPage();page.on('pageerror',error=>errors.push(error.message));
   await visit(`${base}/?restore-navigation`);
   assert.equal(await page.locator('#page-dashboard.active').isVisible(),true);
-  const taskView=page.locator('[data-task-view="week"]');
-  await page.locator('[data-nav-group="work"],[data-nav-group="tasks"]').evaluateAll(groups=>groups.forEach(group=>{group.open=true;}));
-  await taskView.click();
+  const taskView=page.getByLabel('Task scope');
+  await page.locator('[data-nav-group="work"]').evaluate(group=>{group.open=true;});
+  await page.locator('[data-page="tasks"]').click();
+  await taskView.selectOption('week');
+  await page.goBack();
+  assert.equal(await taskView.inputValue(),'all');
+  await page.goBack();
+  await page.locator('#page-dashboard.active').waitFor();
+  await page.goForward();
+  await page.locator('#page-tasks.active').waitFor();
+  await page.goForward();
+  assert.equal(await taskView.inputValue(),'week');
   const reloadWorkspace=async()=>{await page.reload();await page.locator('#app.active').waitFor();};
   await reloadWorkspace();
   assert.equal(await page.locator('#page-tasks.active').isVisible(),true);
-  assert.equal(await taskView.getAttribute('aria-current'),'page');
+  assert.equal(await taskView.inputValue(),'week');
   await page.getByRole('button',{name:'Studio',exact:true}).click();
   const brand=page.getByRole('combobox',{name:'Brand',exact:true});
   await brand.selectOption('second-brand');
@@ -551,6 +637,21 @@ try {
   await page.getByRole('button',{name:'Add post, tile 1',exact:true}).click();
   await page.locator('dialog[open]').waitFor();
   await reloadWorkspace();
+  await page.getByRole('group',{name:'Feed post tiles'}).waitFor();
+  assert.equal(await brand.inputValue(),'second-brand');
+  assert.equal(await page.locator('.studio-surface-head p').textContent(),month);
+  assert.equal(await page.locator('dialog[open]').count(),0);
+  await page.getByRole('button',{name:'Add post, tile 1',exact:true}).click();
+  await page.getByLabel('Title',{exact:true}).fill('Draft survives a cancelled Back');
+  page.once('dialog',dialog=>dialog.dismiss());
+  await page.goBack();
+  await page.waitForFunction(()=>history.state?.['bb-workspace-location']?.location.page==='studio');
+  assert.equal(await page.getByLabel('Title',{exact:true}).inputValue(),'Draft survives a cancelled Back');
+  page.once('dialog',dialog=>dialog.accept());
+  await page.goBack();
+  await page.locator('#page-tasks.active').waitFor();
+  assert.equal(await taskView.inputValue(),'week');
+  await page.goForward();
   await page.getByRole('group',{name:'Feed post tiles'}).waitFor();
   assert.equal(await brand.inputValue(),'second-brand');
   assert.equal(await page.locator('.studio-surface-head p').textContent(),month);
@@ -570,9 +671,29 @@ try {
   assert.equal(await page.locator('dialog[open]').count(),0);
   await page.getByRole('button',{name:'Work',exact:true}).click();
   assert.equal(await page.locator('#page-tasks.active').isVisible(),true);
-  assert.equal(await taskView.getAttribute('aria-current'),'page');
+  assert.equal(await taskView.inputValue(),'week');
   console.log('PASS reload restores the selected task view and Studio brand, month and grid');
   console.log('PASS Studio warns before discarding a dirty drawer on close or reload');
+  console.log('PASS Back and Forward restore workspace views and protect an unsaved Studio draft');
+  await page.locator('[data-page="clients"]').click();
+  assert.doesNotMatch(await page.locator('#clients-grid').textContent(),/revenue|80,000/i);
+  await page.locator('#clients-grid').getByRole('button',{name:'Edit',exact:true}).first().click();
+  assert.equal(await page.locator('#client-modal input[name="fee"],#client-modal #c-fee').count(),0);
+  await page.locator('#client-modal').getByRole('button',{name:'Cancel',exact:true}).click();
+  await page.getByRole('button',{name:'Business Goals',exact:true}).click();
+  await page.getByRole('button',{name:'Client finances',exact:true}).click();
+  const financeDialog=page.getByRole('dialog',{name:'Client finances',exact:true});
+  assert.equal(await financeDialog.getByLabel('Project Fee (₹)',{exact:true}).inputValue(),'83000');
+  await financeDialog.getByLabel('Actual Revenue (₹)',{exact:true}).fill('79500.50');
+  await financeDialog.getByRole('button',{name:'Save finances',exact:true}).click();
+  await financeDialog.waitFor({state:'hidden'});
+  assert.match(await page.locator('#goals-grid').textContent(),/79,500/);
+  await page.evaluate(()=>window.__mobileQA.setRole('manager',true));
+  assert.equal(await page.getByRole('button',{name:'Business Goals',exact:true}).count(),0);
+  await page.evaluate(()=>{showPage('goals');openClientFinances();});
+  assert.equal(await financeDialog.isVisible(),false);
+  assert.equal(await page.locator('#goals-grid').textContent(),'');
+  console.log('PASS finance editor is admin-only and separated from the normal client details');
   assert.deepEqual(errors,[],'Browser JavaScript errors');
   console.log('PASS mobile layout suite (local fixtures; no live backend requests)');
 } finally {

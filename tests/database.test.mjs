@@ -64,6 +64,22 @@ test('migrations, access boundaries and transactional task operations', async ()
  const clientJson={id:brand,name:'Changed brand',type:'Personal',billing_model:'retainer',industry:'',category:'',color:'#aabbcc',brief:'',guidelines:'',strat_day:20,drive:'',contact:'',email:'',timeline:[],sort_order:1};
  const clientVersion=(await db.query(`select updated_at from clients where id='${brand}'`)).rows[0].updated_at;
  await asUser(admin,`select save_client('${JSON.stringify(clientJson)}','${new Date(clientVersion).toISOString()}')`);
+ const financeMigration=await readFile(new URL('../supabase/migrations/20261126_admin_finances.sql',import.meta.url),'utf8');
+ await db.exec(financeMigration);
+ await db.exec(financeMigration);
+ await db.exec(`update profiles set permissions='{"viewGoals":true}' where id in ('${team}','${manager}');
+ insert into workspace_documents(key,value) values('business_goals','[{"title":"Private targets"}]');`);
+ const updateFinances=`select update_client_finances('${brand}','{"fee":500,"paper_fee":500,"actual_fee":0}','{"fee":650,"paper_fee":600,"actual_fee":475.5}')`;
+ for (const staff of [team,manager]) {
+  assert.equal((await asUser(staff,'select * from client_finances()')).rows.length,0);
+  assert.equal((await asUser(staff,"select value from workspace_documents where key='business_goals'")).rows.length,0);
+  await assert.rejects(asUser(staff,'select paper_fee from clients'),/permission denied/i);
+  await assert.rejects(asUser(staff,updateFinances),/only admins/i);
+ }
+ assert.equal((await asUser(admin,"select value from workspace_documents where key='business_goals'")).rows[0].value[0].title,'Private targets');
+ await asUser(admin,updateFinances);
+ assert.equal(Number((await asUser(admin,'select * from client_finances()')).rows[0].actual_fee),475.5);
+ await assert.rejects(asUser(admin,updateFinances),/changed/);
  const newVersion=(await db.query(`select updated_at from clients where id='${brand}'`)).rows[0].updated_at;
  const invalidClient={...clientJson,name:'Must roll back',timeline:[{id:'milestone',title:'bad date',date:'not-a-date',assignedIds:[]}]};
  await assert.rejects(asUser(admin,`select save_client('${JSON.stringify(invalidClient)}','${new Date(newVersion).toISOString()}')`));

@@ -56,6 +56,7 @@ without waiting for pixel-level instructions. Preserve BingeBerry's visual ident
 - Make full task information accessible through progressive disclosure instead of truncation alone.
 - Separate selection, completion, and destructive actions; preserve role permissions.
 - Support keyboard navigation, readable mobile layouts, empty states, loading, and errors.
+- Make the entire card, row, or tile the drag surface, not a separate handle. Preserve click, tap, and keyboard access to its controls and normal scrolling on touchscreens.
 - Keep feature logic in focused modules and identify required database migrations.
 - Verify behavior, permission boundaries, and layout at realistic data sizes before calling work complete.
 
@@ -99,10 +100,12 @@ After migration and deployment, test with an admin, manager, approved team membe
 
 ## Workspace Features
 
+- Business Goals and Client finances are admin-only. Client financial amounts are not shown in the client directory or its editor. Admins can edit amounts from **Business Goals > Client finances**.
+- Browser Back and Forward restore workspace pages and Tasks scopes. Studio and Idea Station keep their selected brand and protect unsaved changes when you leave.
 - Click a task title to open its detail panel without navigating away from the list. Full briefs and references remain readable; permitted users can explicitly save name, brief, due date, status, and priority changes. Other properties use the existing advanced edit form.
 - Reference links can be entered in Quick Add or directly below the brief in the full task form. Read-only properties in the detail panel appear as text, not disabled editing controls.
 - All Tasks has Table and Board views with shared brand, type, owner, status, and sorting controls. The chosen view is saved per user in that browser. The Board includes To Do, In Progress, In Review, Blocked, and Completed; Blocked preserves the existing workflow.
-- Drag a card's handle between columns to update status, or use its Move to menu on mobile/keyboard. Permissions and optimistic concurrency checks apply to both. Moving a card never changes priority. Card order follows Organize by; manual ordering is managed in the table, not by dropping within a Board column.
+- Assignee lanes start collapsed and preserve their open state as the board updates. Drag a card anywhere outside its form controls to change status within the same assignee lane, or use Move to. Press and hold first on touchscreens. Permissions and optimistic concurrency checks apply to both methods. Moving a card never changes priority. For manual ordering, drag a row in the table or focus its title and press Alt + Up/Down.
 - Quick Add is available only to admins and managers. Team members can still use normal Add Task. Both views open the same task details panel.
 - **Retention correction:** run `supabase/migrations/20261113_task_retention.sql` in Supabase SQL Editor before deploying this frontend. It restores automatic permanent deletion after 24 hours, including completed tasks previously archived by the earlier Board migration. Existing installations only need this new migration; do not rerun the archive migration afterward. The existing hourly job is reused (or installed if missing). Maintenance is server-side and cannot be invoked by ordinary members.
 - No archive view or manual cleanup is needed. The legacy `archived_at` database column is retained for compatibility but does not exempt a task from deletion. Deletion removes task briefs and reference links, not external Pinterest/Drive content. No social publishing, client-sharing, or approval automation is added by this Board update.
@@ -111,10 +114,12 @@ After migration and deployment, test with an admin, manager, approved team membe
 ## Unified Navigation
 
 The sidebar groups existing routes under Work and Tools, with a single Clients
-entry, People & access and Settings. Tasks expands to saved All/Today/This Week/This Month/
-Overdue/High Priority views. These reuse the same table, Board, filters, ordering,
-and detail panel. This Week means Monday-Sunday in local calendar time; the legacy
-Weekly Planner and Monthly Planner remain available under Planning. Recurring
+entry, People & access and Settings. Open **Tasks** and use **Show** for All Tasks,
+Today, This Week, This Month, Overdue or High Priority. The scope applies to both
+Table and Board and combines with the existing filters. This Week means
+Monday-Sunday in local calendar time. The Board groups tasks into collapsible
+assignee lanes, including Unassigned. Shared tasks appear under each assignee;
+moving a card changes its status, not its assignment. Recurring
 Work is kept separate from calendar date filters. Group expansion is remembered
 per user; client names are no longer appended to an unbounded sidebar list.
 Reloading the same tab restores the active page for the signed-in account,
@@ -145,8 +150,10 @@ Apply migrations in this order, skipping ones already installed:
 4. `20261123_idea_station.sql`, then `20261123_idea_station_references.sql`.
 5. `20261123_studio.sql`, then `20261125_internal_studio.sql`, then `20261125_studio_grid_editing.sql`, then `20261125_studio_grid_swaps.sql`.
 6. `20261125_workspace_release_safety.sql`, then `20261125_workspace_storage_cleanup.sql`.
+7. `20261126_studio_feed_formats.sql`.
+8. `20261126_admin_finances.sql`.
 
-If Studio swaps are already installed, only step 6 is new for this update.
+If Studio artwork cleanup is already installed, apply any remaining migrations in steps 7 and 8 before deploying. Step 8 makes finance and Business Goals admin-only at the database, including for staff who previously had the Business Goals permission. It preserves existing amounts and goals.
 Grid moves and deletion require `20261125_studio_grid_editing.sql`; swapping
 two posts also requires `20261125_studio_grid_swaps.sql`. Do not rerun earlier
 migrations afterward.
@@ -290,11 +297,14 @@ tables, a private artwork bucket and the internal approval and grid workflows. S
 never imported to Studio.
 
 In **Studio**, select a brand and use **New content** or a date in the calendar.
-Add an Instagram post or story, a planned date, caption, and artwork (one JPG,
-PNG or WebP up to 6 MB).
+Add an Instagram Post, Reel or Carousel with a planned date, caption and cover
+image (one JPG, PNG or WebP up to 6 MB). Reel and Carousel covers are labeled in
+the editor and grid. This plans the format; it does not upload reels or carousel
+slides to Instagram.
 
 **Instagram grid** shows the selected brand and month's feed posts, latest
-planned date first, nine at a time. Stories stay on the calendar. Choose an empty
+planned date first, nine at a time. Existing Stories stay on the calendar but
+aren't offered for new content. Choose an empty
 **Add post** tile to open the drawer with artwork ready to attach; set a planned
 date before saving. Choose a filled tile or its calendar event to open the same
 post, not a copy. A tile is a shortcut, not a fixed position: changing the

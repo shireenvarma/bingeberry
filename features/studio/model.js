@@ -1,4 +1,12 @@
 export const FEED_PAGE_SIZE = 9;
+export const FEED_FORMATS = {post:'Post',reel:'Reel',carousel:'Carousel'};
+export const ARTWORK_EXTENSIONS = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp'};
+export const ARTWORK_MAX_BYTES = 6 * 1024 * 1024;
+
+export function artworkExtension(file) {
+  return file && file.size<=ARTWORK_MAX_BYTES && Object.hasOwn(ARTWORK_EXTENSIONS,file.type)
+    ? ARTWORK_EXTENSIONS[file.type] : null;
+}
 
 const format = options => new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',...options});
 const monthFormat = format({month:'long',year:'numeric'});

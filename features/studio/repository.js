@@ -1,14 +1,14 @@
 import {fetchAll} from '../../app-utils.js';
-import {FEED_PAGE_SIZE} from './model.js';
+import {artworkExtension,FEED_FORMATS,FEED_PAGE_SIZE} from './model.js';
 
 const metadata='id,title,kind,planned_on,status,artwork,created_by,version';
 const gridMigration='20261125_studio_grid_editing.sql';
 const missingGridOrder=error=>['42703','PGRST204'].includes(error?.code) && /feed_order/.test(error.message || '');
-const imageTypes={
-  'image/jpeg':'jpg','image/png':'png','image/webp':'webp',
-};
 function checked({data,error}) {
   if (error) {
+    if(error.code==='23514' && error.message?.includes('studio_posts_kind_check')) {
+      throw new Error('Reels and Carousels require 20261126_studio_feed_formats.sql in Supabase.');
+    }
     if(error.code==='PGRST202' && error.message?.includes('swap_studio_feed_posts')) {
       throw new Error('Grid swaps are not set up yet. Apply 20261125_studio_grid_swaps.sql in Supabase.');
     }
@@ -42,7 +42,7 @@ export function createStudioRepository(supabase,ensureSession) {
       await check(actor);
       if(view==='feed') {
         const offset=gridPage*FEED_PAGE_SIZE;
-        const query=()=>posts(client).eq('kind','post').gte('planned_on',range.first).lte('planned_on',range.last)
+        const query=()=>posts(client).in('kind',Object.keys(FEED_FORMATS)).gte('planned_on',range.first).lte('planned_on',range.last)
           .order('planned_on',{ascending:false});
         const read=builder=>builder.order('id',{ascending:false}).range(offset,offset+FEED_PAGE_SIZE);
         let result=await read(query().order('feed_order'));
@@ -76,8 +76,8 @@ export function createStudioRepository(supabase,ensureSession) {
       let path=post.artwork || null;
       let uploaded;
       if (file) {
-        const ext=imageTypes[file.type];
-        if (!ext || file.size>6291456) throw new Error('Choose a JPG, PNG or WebP image up to 6 MB.');
+        const ext=artworkExtension(file);
+        if (!ext) throw new Error('Choose a JPG, PNG or WebP image up to 6 MB.');
         uploaded=`${client}/${post.id}/${actor}/${crypto.randomUUID()}.${ext}`;
         checked(await storage().upload(uploaded,file,{contentType:file.type,upsert:false}));
         path=uploaded;

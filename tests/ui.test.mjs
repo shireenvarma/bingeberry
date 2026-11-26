@@ -11,7 +11,8 @@ import { createTaskDetails } from '../task-details.js';
 import { renderTaskBoard, BOARD_STATUSES } from '../task-board.js';
 import { createMobileNavigation } from '../mobile-navigation.js';
 import { createWorkspaceNavigation } from '../navigation/workspace-navigation.js';
-import { createWorkspaceLocation } from '../navigation/workspace-location.js';
+import { createWorkspaceHistory, createWorkspaceLocation } from '../navigation/workspace-location.js';
+import { createClientFinanceEditor } from '../features/finance/client-finances.js';
 import { matchesTaskView, TASK_VIEWS } from '../navigation/task-views.js';
 import { createIdeaStation } from '../features/clients/ideas/controller.js';
 import { createIdeaRepository } from '../features/clients/ideas/repository.js';
@@ -29,7 +30,7 @@ function app(authClient = null) {
  const context={...utils,window:dom.window,document:dom.window.document,localStorage:dom.window.localStorage,
   BINGEBERRY_CONFIG:authClient ? {supabaseUrl:'https://example.supabase.co',supabaseAnonKey:'test'} : {},createClient:()=>authClient,
   taskBriefContent,escapeTaskText,renderTaskFilters,attachTaskDragAndDrop,createTaskDetails,renderTaskBoard,BOARD_STATUSES,createMobileNavigation,
-  createWorkspaceNavigation,createWorkspaceLocation,matchesTaskView,TASK_VIEWS,createIdeaStation,createIdeaRepository,createStudio,createStudioRepository,bindTheme,
+  createWorkspaceNavigation,createWorkspaceHistory,createWorkspaceLocation,matchesTaskView,TASK_VIEWS,createIdeaStation,createIdeaRepository,createStudio,createStudioRepository,bindTheme,createClientFinanceEditor,
   canReviewLogin,createPeopleDirectory,loadAccountProfiles,removeWorkspaceAccount,
   crypto:globalThis.crypto,URL:globalThis.URL,URLSearchParams,Blob,console:{...console,error:()=>{}},structuredClone,
   setTimeout:()=>1,clearTimeout:()=>{},setInterval:()=>1,clearInterval:()=>{},confirm:()=>true};
@@ -93,7 +94,12 @@ test('a teammate resumes their saved task view; unavailable or invalid tab stora
  assert.equal(location.read('another-account'),null);
  run("clearInternalWorkspace();initApp();");
  assert.equal(doc.querySelector('#app .page.active').id,'page-tasks');
- assert.equal(doc.querySelector('[data-task-view="week"]').getAttribute('aria-current'),'page');
+ assert.equal(doc.querySelector('[data-page="tasks"]').getAttribute('aria-current'),'page');
+ assert.equal(doc.getElementById('task-scope').value,'week');
+ location.save('user',{page:'month'});
+ run('initApp()');
+ assert.equal(doc.querySelector('#app .page.active').id,'page-tasks');
+ assert.equal(doc.getElementById('task-scope').value,'month');
  location.save('user',{page:'client-portal'});
  run('initApp()');
  assert.equal(doc.querySelector('#app .page.active').id,'page-mywork');
@@ -102,6 +108,22 @@ test('a teammate resumes their saved task view; unavailable or invalid tab stora
  Object.defineProperty(dom.window,'sessionStorage',{get(){throw new Error('Storage blocked');}});
  run("initApp();showPage('settings')");
  assert.equal(doc.querySelector('#app .page.active').id,'page-settings');
+ dom.window.close();
+});
+
+test('client details omit finances; only an admin can open Business Goals and edit the amounts',()=>{
+ const {dom,run}=app();const doc=dom.window.document;
+ run("financeEntries.set('brand',{fee:81000,paper_fee:79000,actual_fee:77000});showPage('clients');editClient('brand')");
+ assert.doesNotMatch(doc.querySelector('#clients-grid').textContent,/revenue|79,000/i);
+ assert.equal(doc.querySelector('#client-modal input[type=number]#c-fee'),null);
+ run("closeModal('client-modal');showPage('goals');openClientFinances()");
+ assert.equal(doc.getElementById('finance-fee').value,'81000');
+ assert.equal(doc.getElementById('nav-goals-item').hidden,false);
+ run("CURRENT_USER.role='manager';CURRENT_USER.permissions={viewGoals:true};renderAll();showPage('goals');openClientFinances()");
+ assert.equal(doc.getElementById('nav-goals-item').hidden,true);
+ assert.equal(doc.querySelector('#app .page.active').id,'page-dashboard');
+ assert.equal(doc.getElementById('finance-fee').value,'');
+ assert.equal(doc.getElementById('client-finance-modal').classList.contains('open'),false);
  dom.window.close();
 });
 
@@ -381,7 +403,7 @@ test('leaving a dirty idea cannot change route or task scope when discard is can
  context.confirm=()=>false;
  run("showPage('client-ideas')");await new Promise(resolve=>setImmediate(resolve));
  const field=doc.querySelector('#idea-station-root [name="title"]');field.value='Unsaved hook';field.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
- doc.querySelector('[data-task-view="today"]').click();
+ doc.querySelector('[data-page="tasks"]').click();
  assert.equal(run('currentPage'),'client-ideas');assert.equal(run('activeTaskView'),'all');
  assert.equal(field.value,'Unsaved hook');assert.equal(doc.querySelector('#workspace-navigation [aria-current]').dataset.page,'clients');
  dom.window.close();
@@ -514,6 +536,10 @@ test('Table and Board share filters and details while preserving drafts, view an
  bindBaseEvents();showPage('tasks');`);
  doc.getElementById('qa-name').value='Unsaved task';
  context.setTaskLayout('board');context.setFilter('client','brand');
+ const scope=doc.getElementById('task-scope');
+ scope.value='today';scope.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+ assert.equal(run('activeTaskView'),'today');
+ assert.equal(run('activeFilters.client'),'brand');
  assert.equal(doc.getElementById('task-table-view').hidden,true);
  assert.equal(doc.getElementById('task-board').hidden,false);
  assert.equal(doc.querySelectorAll('#task-board .board-card').length,1);

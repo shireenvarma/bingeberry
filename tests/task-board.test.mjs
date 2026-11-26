@@ -36,9 +36,11 @@ test('dragging between columns changes status once; unrelated external drops are
   renderTaskBoard(board,config); // Repeated renders must not duplicate handlers.
   const target=board.querySelector('[data-board-status="review"]');
   dispatch(dom,target,'drop');await flush();assert.equal(moves.length,0);
-  const handle=board.querySelector('[data-task-id="a"] .board-drag-handle');
+  const card=board.querySelector('[data-task-id="a"]');
   const dataTransfer={setData:()=>{}};
-  dispatch(dom,handle,'dragstart',{dataTransfer});
+  assert.equal(card.draggable,true);
+  assert.ok(dispatch(dom,card.querySelector('.board-move'),'dragstart').defaultPrevented);
+  dispatch(dom,card.querySelector('.board-card-meta'),'dragstart',{dataTransfer});
   assert.equal(dataTransfer.effectAllowed,'move');
   assert.ok(dispatch(dom,target,'dragover',{dataTransfer}).defaultPrevented);
   assert.ok(target.classList.contains('board-drop-target'));
@@ -62,10 +64,10 @@ test('Move to supports keyboard/touch, rejects same-status changes and restores 
 test('read-only and pending cards cannot be dragged or moved',async()=>{
   const {dom,board,moves}=setup({canMove:t=>t.id==='a',isPending:t=>t.id==='a'});
   assert.equal(board.querySelector('[data-task-id="b"] select'),null);
-  assert.equal(board.querySelector('[data-task-id="b"] .board-drag-handle'),null);
-  const handle=board.querySelector('[data-task-id="a"] .board-drag-handle');
-  assert.equal(handle.draggable,false);
-  assert.ok(dispatch(dom,handle,'dragstart').defaultPrevented);
+  for (const card of board.querySelectorAll('.board-card')) {
+    assert.equal(card.draggable,false);
+    assert.ok(dispatch(dom,card,'dragstart').defaultPrevented);
+  }
   dispatch(dom,board.querySelector('[data-board-status="done"]'),'drop');await flush();
   assert.equal(moves.length,0);
   dom.window.close();
@@ -73,10 +75,42 @@ test('read-only and pending cards cannot be dragged or moved',async()=>{
 
 test('refresh cancels stale drags and preserves horizontal scroll',async()=>{
   const {dom,board,moves,config}=setup();
-  dispatch(dom,board.querySelector('.board-drag-handle'),'dragstart');board.scrollLeft=280;
+  dispatch(dom,board.querySelector('.board-card'),'dragstart');board.scrollLeft=280;
   renderTaskBoard(board,config);
   assert.equal(board.scrollLeft,280);
   dispatch(dom,board.querySelector('[data-board-status="done"]'),'drop');await flush();
   assert.equal(moves.length,0);
+  dom.window.close();
+});
+
+test('assignee lanes collapse independently, retain expansion, and cannot reassign tasks by dragging',async()=>{
+  const me={id:'me',name:'Maya'},peer={id:'peer',name:'Alex'};
+  const {dom,board,moves,config}=setup({
+    tasks:[task('a'),task('b'),task('c')],
+    assignees:item=>item.id==='a'?[me,peer]:item.id==='b'?[peer]:[],
+    currentAssignee:'me',
+  });
+  const lane=id=>board.querySelector(`[data-board-lane="${id}"]`);
+  assert.equal(lane('me').open,false);
+  assert.equal(lane('peer').open,false);
+  assert.equal(lane('unassigned').open,false);
+  assert.equal(lane('unassigned').querySelector('[data-task-id]').dataset.taskId,'c');
+  assert.equal(lane('peer').querySelectorAll('[data-task-id]').length,2);
+  lane('peer').open=true;
+  lane('me').open=true;
+  dispatch(dom,lane('me').querySelector('.board-card'),'dragstart');
+  dispatch(dom,lane('peer').querySelector('[data-board-status="review"]'),'drop');
+  await flush();
+  assert.deepEqual(moves,[]);
+  dispatch(dom,lane('me').querySelector('.board-card'),'dragstart');
+  dispatch(dom,lane('me').querySelector('[data-board-status="review"]'),'drop');
+  await flush();
+  assert.deepEqual(moves,[['a','review']]);
+  lane('me').open=false;
+  renderTaskBoard(board,config);
+  assert.equal(lane('me').open,false);
+  assert.equal(lane('peer').open,true);
+  renderTaskBoard(board,{...config,currentAssignee:'peer'});
+  assert.equal(board.querySelectorAll('details[open]').length,0);
   dom.window.close();
 });
