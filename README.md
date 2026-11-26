@@ -151,9 +151,9 @@ Apply migrations in this order, skipping ones already installed:
 5. `20261123_studio.sql`, then `20261125_internal_studio.sql`, then `20261125_studio_grid_editing.sql`, then `20261125_studio_grid_swaps.sql`.
 6. `20261125_workspace_release_safety.sql`, then `20261125_workspace_storage_cleanup.sql`.
 7. `20261126_studio_feed_formats.sql`.
-8. `20261126_admin_finances.sql`.
+8. `20261126_admin_finances.sql`, then `20261126_restore_client_metadata_access.sql`.
 
-If Studio artwork cleanup is already installed, apply any remaining migrations in steps 7 and 8 before deploying. Step 8 makes finance and Business Goals admin-only at the database, including for staff who previously had the Business Goals permission. It preserves existing amounts and goals.
+If Studio artwork cleanup is already installed, apply any remaining migrations in steps 7 and 8 before deploying. Step 8 preserves existing amounts and goals while restricting access to admins. If you already ran the finance migration and the login screen reports `permission denied for table clients`, run only `20261126_restore_client_metadata_access.sql` and retry loading the workspace. No frontend redeploy is required for that repair.
 Grid moves and deletion require `20261125_studio_grid_editing.sql`; swapping
 two posts also requires `20261125_studio_grid_swaps.sql`. Do not rerun earlier
 migrations afterward.

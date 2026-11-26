@@ -67,6 +67,20 @@ test('migrations, access boundaries and transactional task operations', async ()
  const financeMigration=await readFile(new URL('../supabase/migrations/20261126_admin_finances.sql',import.meta.url),'utf8');
  await db.exec(financeMigration);
  await db.exec(financeMigration);
+ const restoreAccess=await readFile(new URL('../supabase/migrations/20261126_restore_client_metadata_access.sql',import.meta.url),'utf8');
+ await db.exec(restoreAccess);
+ await db.exec(restoreAccess);
+ // Match the client projection fetched on every workspace sign-in.
+ const workspaceClients=`select id,name,type,billing_model,industry,category,color,brief,guidelines,strat_day,drive,
+ contact,email,project_start_date,project_end_date,timeline,sort_order,updated_at from public.clients order by id limit 500`;
+ for (const staff of [admin,manager,team]) {
+  assert.equal((await asUser(staff,workspaceClients)).rows[0].name,'Changed brand');
+  await assert.rejects(asUser(staff,'select fee,paper_fee,actual_fee from public.clients'),/permission denied/i);
+ }
+ assert.equal((await asUser('10000000-0000-0000-0000-000000000004',workspaceClients)).rows.length,0);
+ await db.exec('set role anon');
+ try { await assert.rejects(db.query(workspaceClients),/permission denied/i); }
+ finally { await db.exec('reset role'); }
  await db.exec(`update profiles set permissions='{"viewGoals":true}' where id in ('${team}','${manager}');
  insert into workspace_documents(key,value) values('business_goals','[{"title":"Private targets"}]');`);
  const updateFinances=`select update_client_finances('${brand}','{"fee":500,"paper_fee":500,"actual_fee":0}','{"fee":650,"paper_fee":600,"actual_fee":475.5}')`;
