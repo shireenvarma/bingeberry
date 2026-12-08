@@ -7,17 +7,13 @@
   .auth-logo-mark { width:190px;max-width:80%; }
   .auth-link-btn { min-height:44px;overflow-wrap:anywhere; }
   #app { height:100dvh; }
-  .app-topbar { display:grid;grid-template-columns:44px minmax(0,1fr) auto;grid-template-rows:56px 48px;height:auto;min-height:0;gap:0 8px;padding:env(safe-area-inset-top) 12px 8px; }
+  .app-topbar { display:grid;grid-template-columns:44px minmax(0,1fr) auto;grid-template-rows:56px;height:auto;min-height:0;gap:0 8px;padding:env(safe-area-inset-top) 12px 8px; }
   .mobile-menu { display:inline-flex;justify-content:center;min-width:44px;padding:8px 4px; }
-  .topbar-logo { width:auto;min-width:0;height:48px;margin:0;overflow:hidden; }
-  .topbar-logo-mark { height:128px;width:128px;max-width:none;object-fit:contain;flex-shrink:0; }
+  .topbar-logo { width:min(100%,134px);margin:0; }
   .topbar-user { gap:6px;min-width:0;margin:0; }
   .topbar-user .avatar { display:flex; }
   #topbar-name,.topbar-user .role-badge,.topbar-divider,.topbar-title { display:none; }
   .btn-signout { margin:0;min-height:44px;padding:6px 10px; }
-  .topbar-month { display:flex;grid-column:1/-1;grid-row:2;justify-self:center;gap:12px;max-width:100%;font-size:12px;padding:0 4px; }
-  .month-nav-btn { width:44px;height:44px;font-size:24px; }
-  .topbar-month-label { min-width:130px; }
   .app-body,.main-content { min-height:0;min-width:0; }
   .main-content { overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch; }
   .page { padding:20px max(14px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));overflow-wrap:anywhere; }

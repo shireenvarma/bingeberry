@@ -3,23 +3,29 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {createGmailTransport} from '../supabase/functions/task-reminders/gmail.mjs';
+import {buildGuestMessage,resendCalendarAttachment} from '../supabase/functions/task-reminders/guest-message.mjs';
 
 const source=fs.readFileSync(new URL('../supabase/functions/task-reminders/index.ts',import.meta.url),'utf8')
- .replace(/^import .+\n/m,'');
+ .replace(/^import .+\n/gm,'');
 const grant=Buffer.from(JSON.stringify({email:'contact@bingeberry.com',clientId:'test-client',
  clientSecret:'test-secret',refreshToken:'test-refresh'})).toString('base64url');
 const gmailSettings={WORK_INVITES_PROVIDER:'gmail',WORK_INVITES_FROM:'BingeBerry <contact@bingeberry.com>',
  WORK_INVITES_GMAIL_OAUTH:grant,RESEND_API_KEY:null};
 const schedulerRequest=()=>new Request('https://example.com',{headers:{authorization:'Bearer scheduler-secret'}});
-function worker(overrides={},providerStatus=200,tokenStatus=200) {
+const meetingId='20000000-0000-0000-0000-000000000432';
+const meetingLink='https://meet.google.com/abc-defg-hij';
+function worker(overrides={},providerStatus=200,tokenStatus=200,legacy=false) {
  const env={REMINDER_CRON_SECRET:'scheduler-secret',RESEND_API_KEY:'provider-secret',REMINDER_FROM:'tasks@example.com',SUPABASE_URL:'https://example.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'service-secret',...overrides};
  const calls=[];let handler;
- vm.runInNewContext(source,{Deno:{env:{get:key=>env[key]},serve:fn=>{handler=fn;}},createGmailTransport,Request,Response,AbortSignal,setTimeout:fn=>fn(),fetch:async(url,options)=>{
+ vm.runInNewContext(source,{Deno:{env:{get:key=>env[key]},serve:fn=>{handler=fn;}},createGmailTransport,buildGuestMessage,resendCalendarAttachment,Request,Response,AbortSignal,setTimeout:fn=>fn(),fetch:async(url,options)=>{
    calls.push({url,...options});
    if(url.endsWith('claim_task_reminders'))return Response.json([{id:'job',email:'team@example.com',task_name:'Campaign',due_date:'2026-11-13',attempt:1}]);
-   if(url.endsWith('claim_work_guest_deliveries'))return Response.json([
-     {id:'invite',email:'outside@example.com',stage:'invite',title:'Review creative',kind:'meeting',starts_at:'2026-12-10T05:30:00Z',reply_to:'organizer@example.com',attempt:1},
-     {id:'reminder',email:'another@example.com',stage:'reminder',title:'Review creative',kind:'meeting',starts_at:'2026-12-10T05:30:00Z',attempt:2},
+   if(legacy&&url.endsWith('claim_work_guest_deliveries_v2'))return Response.json({code:'PGRST202'},{status:404});
+   if(url.includes('/rpc/claim_work_guest_deliveries'))return Response.json([
+     {id:'invite',email:'outside@example.com',stage:'invite',title:'Review creative',kind:'meeting',starts_at:'2026-12-10T05:30:00Z',reply_to:'organizer@example.com',attempt:1,
+       ...(legacy?{}:{meeting_id:meetingId,meeting_url:meetingLink,recipient_name:'Priya'})},
+     {id:'reminder',email:'another@example.com',stage:'reminder',title:'Review creative',kind:'meeting',starts_at:'2026-12-10T05:30:00Z',attempt:2,
+       ...(legacy?{}:{meeting_id:meetingId,meeting_url:meetingLink})},
    ]);
    if(url.includes('api.resend.com'))return new Response('{}',{status:providerStatus});
    if(url==='https://oauth2.googleapis.com/token')return Response.json({access_token:'access-token',expires_in:3600},{status:tokenStatus});
@@ -44,9 +50,41 @@ test('Gmail delivers invitations and reminders without Resend or mailbox read ac
  const [invite,reminder]=sends.map(call=>Buffer.from(JSON.parse(call.body).raw,'base64url').toString());
  assert.match(invite,/\r\nTo: <outside@example.com>\r\nReply-To: <organizer@example.com>\r\n/);
  assert.match(invite,/Message-ID: <work-guest-invite@bingeberry.com>/);
+ assert.match(invite,/Content-Type: text\/calendar; charset=UTF-8; method=REQUEST/);
+ assert.doesNotMatch(reminder,/text\/calendar/);
+ const decodedCalendar=Buffer.from(invite.match(/filename="meeting\.ics"\r\n\r\n([A-Za-z0-9+/=\r\n]+)\r\n--/)[1],'base64').toString('utf8');
+ assert.match(decodedCalendar,new RegExp('UID:'+meetingId+'@bingeberry\\.com'));
+ assert.match(decodedCalendar,/URL:https:\/\/meet\.google\.com\/abc-defg-hij/);
  assert.match(reminder,/\r\nTo: <another@example.com>\r\nSubject:/);
  assert.equal(sends[0].headers.authorization,'Bearer access-token');
  assert.equal(calls.filter(call=>call.url.endsWith('finish_work_guest_delivery')).length,2);
+});
+
+test('rescheduling and cancelling preserve the calendar UID and update the time or omit the link',()=>{
+ const job={email:'client@example.com',title:'Review, confirm',kind:'meeting',starts_at:'2026-12-10T05:30:00Z',
+   meeting_url:meetingLink,meeting_id:meetingId,meeting_revision:2,meeting_updated:true,recipient_name:'Priya'};
+ const from='BingeBerry <contact@bingeberry.com>';
+ const update=buildGuestMessage({...job,stage:'invite'},from);
+ const cancel=buildGuestMessage({...job,stage:'cancel',meeting_revision:3},from);
+ assert.match(update.subject,/Meeting updated/);
+ assert.match(update.text,/^Hi Priya,/);
+ assert.match(update.text,/Date:.+10 December 2026[\s\S]*Time: 11:00.*IST[\s\S]*https:\/\/meet\.google\.com\/abc-defg-hij/);
+ assert.match(update.calendar.content,/METHOD:REQUEST[\s\S]*SEQUENCE:2[\s\S]*DTSTART:20261210T053000Z/);
+ assert.match(update.calendar.content,/SUMMARY:Review\\, confirm/);
+ assert.match(cancel.subject,/Meeting cancelled/);
+ assert.doesNotMatch(cancel.text,/https:\/\/meet\.google\.com/);
+ assert.match(cancel.calendar.content,/METHOD:CANCEL[\s\S]*SEQUENCE:3[\s\S]*STATUS:CANCELLED/);
+ assert.equal(cancel.calendar.content.match(/UID:.+/)[0],update.calendar.content.match(/UID:.+/)[0]);
+ assert.doesNotMatch(cancel.calendar.content,/meet\.google\.com/);
+});
+
+test('worker sends plain meeting email when the new migration has not been applied',async()=>{
+ const {handler,calls}=worker(gmailSettings,200,200,true);
+ assert.equal((await handler(schedulerRequest())).status,200);
+ assert.ok(calls.some(call=>call.url.endsWith('claim_work_guest_deliveries_v2')));
+ assert.ok(calls.some(call=>call.url.endsWith('claim_work_guest_deliveries')));
+ const job=calls.find(call=>call.url.includes('gmail.googleapis.com'));
+ assert.doesNotMatch(Buffer.from(JSON.parse(job.body).raw,'base64url').toString(),/text\/calendar/);
 });
 
 test('Gmail misconfiguration never falls back to Resend or claims invitation jobs',async()=>{
@@ -104,9 +142,10 @@ test('guest emails use the verified invite sender, individual recipients, safe r
  assert.equal(invite.from,'BingeBerry <contact@bingeberry.com>');
  assert.equal(invite.reply_to,'organizer@example.com');
  assert.equal(reminder.reply_to,undefined);
- assert.match(invite.subject,/Meeting scheduled/);assert.match(reminder.subject,/Meeting reminder/);
+ assert.match(invite.subject,/Meeting invitation/);assert.match(reminder.subject,/Meeting reminder/);
  assert.match(invite.text,/11:00.*IST/);
  assert.match(invite.text,/Organizer: organizer@example.com/);
+ assert.match(reminder.text,/Join on Google Meet:/);
  assert.equal(invite.cc,undefined);
  const acknowledgements=calls.filter(item=>item.url.endsWith('finish_work_guest_delivery'));
  assert.deepEqual(acknowledgements.map(item=>JSON.parse(item.body).p_attempt),[1,2]);

@@ -73,3 +73,11 @@ export function projectRecurring(templates,tasks,{actor,admin,client,first,last,
   }
   return entries;
 }
+
+export function googleMeetUrl(value) {
+  const input=String(value||'').trim();
+  if(!input)return '';
+  const match=/^(https:\/\/meet\.google\.com\/[a-z0-9]{3}-[a-z0-9]{4}-[a-z0-9]{3})\/?(?:[?#][^\s]*)?$/i.exec(input);
+  if(!match)throw new Error('Paste a valid Google Meet link, such as https://meet.google.com/abc-defg-hij.');
+  return match[1].toLowerCase();
+}

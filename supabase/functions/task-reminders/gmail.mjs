@@ -31,7 +31,7 @@ function encodedHeader(value) {
   return words.join('\r\n ');
 }
 
-export function gmailMessage({sender,key,to,reply_to,subject,text}) {
+export function gmailMessage({sender,key,to,reply_to,subject,text,calendar}) {
   if(!/^[a-z0-9._-]{1,100}$/i.test(key)||to.length!==1)throw new Error('Invalid email envelope');
   const recipient=mailbox(to[0]).email;
   const reply=reply_to?mailbox(reply_to).email:null;
@@ -43,11 +43,17 @@ export function gmailMessage({sender,key,to,reply_to,subject,text}) {
     `Message-ID: <${key}@${sender.email.split('@')[1]}>`,
     `Date: ${new Date().toUTCString().replace(/GMT$/,'+0000')}`,
     'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
   ];
-  const body=base64(String(text).replace(/\r?\n/g,'\r\n')).match(/.{1,76}/g)?.join('\r\n')||'';
-  return base64url(headers.join('\r\n')+'\r\n\r\n'+body+'\r\n');
+  const encodeBody=value=>base64(String(value).replace(/\r?\n/g,'\r\n')).match(/.{1,76}/g)?.join('\r\n')||'';
+  const plain='Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n'+encodeBody(text);
+  if(!calendar)return base64url(headers.join('\r\n')+'\r\n'+plain+'\r\n');
+  if(!['REQUEST','CANCEL'].includes(calendar.method))throw new Error('Invalid calendar method');
+  const boundary=`bingeberry-${key}`;
+  headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
+  const event=`Content-Type: text/calendar; charset=UTF-8; method=${calendar.method}; name="meeting.ics"\r\n`
+    +'Content-Transfer-Encoding: base64\r\nContent-Disposition: inline; filename="meeting.ics"\r\n\r\n'
+    +encodeBody(calendar.content);
+  return base64url(headers.join('\r\n')+`\r\n\r\n--${boundary}\r\n${plain}\r\n--${boundary}\r\n${event}\r\n--${boundary}--\r\n`);
 }
 
 export function createGmailTransport(fetchImpl,from,oauthSecret) {

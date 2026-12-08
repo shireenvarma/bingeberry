@@ -1,5 +1,5 @@
 import {localDate} from '../../app-utils.js';
-import {ENTRY_KINDS,PLANNER_VIEWS,isPlannerDate,plannerWindow,projectCalendarTasks,projectRecurring,shiftPlannerWindow} from './model.js';
+import {ENTRY_KINDS,PLANNER_VIEWS,googleMeetUrl,isPlannerDate,plannerWindow,projectCalendarTasks,projectRecurring,shiftPlannerWindow} from './model.js';
 import {CALENDAR_LAYERS,calendarColor} from './calendar-options.js';
 import {plannerDetails,plannerForm,plannerSurface} from './view.js';
 import {addSavedGuest,hasGuests,invitableKinds,readGuestFields,showGuestContacts} from './guest-invitations.js';
@@ -107,6 +107,7 @@ export function createPlanner({root,repository,getContext,getTasks,openTask,addT
     form.querySelector('[data-planner-task-note]').hidden=!task;
     form.querySelector('[data-planner-format]').hidden=kind!=='social';
     form.querySelector('[data-planner-reminder-note]').hidden=kind!=='reminder';
+    form.querySelector('[data-planner-meet]').hidden=elements.meetingUrl.disabled=kind!=='meeting';
     const ctx=getContext();
     const guests=form.querySelector('[data-work-guests]');
     const brand=ctx.clients.find(client=>client.id===(locked?draft.clientId:elements.client.value));
@@ -255,7 +256,12 @@ export function createPlanner({root,repository,getContext,getTasks,openTask,addT
     const action=event.target.closest('button')?.dataset.plannerDialog;
     if(action==='close')canLeave();
     if(action==='edit'&&canEdit(draft))paintForm(draft);
-    if(action==='delete'&&canEdit(draft)&&browser.confirm('Delete this calendar entry?'))void mutate(draft,repository.remove);
+    if(action==='delete'&&canEdit(draft)) {
+      const message=draft.kind==='meeting'
+        ? 'Cancel this meeting? Pending reminders will stop and guests already notified about an upcoming meeting will be emailed.'
+        : 'Delete this calendar entry?';
+      if(browser.confirm(message))void mutate(draft,repository.remove);
+    }
   },events);
   dialog.addEventListener('submit',event=>{
     event.preventDefault();
@@ -287,6 +293,8 @@ export function createPlanner({root,repository,getContext,getTasks,openTask,addT
       assignees:assignees.length?assignees:[actor]};
     if(!entry.title){elements.title.focus();return;}
     try {
+      entry.meetingUrl=kind==='meeting'?googleMeetUrl(elements.meetingUrl.value):'';
+      entry.meetingUrlChanged=entry.meetingUrl!==(draft.meetingUrl||'');
       entry.guestChanges=readGuestFields(event.target.querySelector('[data-work-guests]'),draft.guests||undefined);
       if(invitableKinds.has(kind)&&hasGuests(entry.guestChanges||draft.guests)&&!entry.time) {
         elements.time.focus();

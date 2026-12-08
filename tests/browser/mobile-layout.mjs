@@ -80,10 +80,11 @@ return {
    if(args.p_guests)saveGuests(task.id,args.p_task.client_id,args.p_guests);
    return {data:task.id};
   }
-  if(['save_planner_entry','save_colored_planner_entry','save_invited_planner_entry'].includes(name)){
+  if(['save_planner_entry','save_colored_planner_entry','save_invited_planner_entry','save_planner_meeting_link'].includes(name)){
    const old=planner.get(args.p_id);
    if((old?.version??null)!==args.p_expected)return {error:{message:'Entry changed'}};
-   planner.set(args.p_id,{...args.p_entry,id:args.p_id,calendar_color:args.p_color??old?.calendar_color,version:(old?.version||0)+1,created_by:old?.created_by||CURRENT_USER.id});
+   planner.set(args.p_id,{...args.p_entry,id:args.p_id,calendar_color:args.p_color??old?.calendar_color,
+    meeting_url:args.p_meeting_url===undefined?old?.meeting_url:args.p_meeting_url,version:(old?.version||0)+1,created_by:old?.created_by||CURRENT_USER.id});
    if(args.p_guests)saveGuests(args.p_id,args.p_entry.client_id,args.p_guests);
    return {data:args.p_id};
   }
@@ -223,6 +224,16 @@ try {
   const desktopGeometry=()=>page.evaluate(()=>[...document.querySelectorAll('.app-topbar,.topbar-logo-mark,.sidebar,.page.active,.page.active .card,.page.active .task-table th,.page.active .task-table td,.page.active .form-control')].map(el=>{
     const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height];
   }));
+  const checkTopbarLogo=async width=>{
+    const header=page.locator('.app-topbar');
+    const bar=await header.boundingBox();
+    const logo=await header.getByRole('img',{name:'BingeBerry logo'}).boundingBox();
+    const signout=await header.getByRole('button',{name:'Sign out'}).boundingBox();
+    assert.equal(await header.locator('#topbar-month').count(),0);
+    assert.ok(logo.width>=115&&logo.x+logo.width<signout.x&&signout.x+signout.width<=bar.x+bar.width+1,
+      `Readable logo without overlapping sign-out at ${width}px (logo width: ${logo.width}px)`);
+    if(width===390||width===1280)await header.screenshot({path:`/tmp/bingeberry-topbar-${width}.png`});
+  };
   const changedPixelRatio=(before,after)=>page.evaluate(async([a,b])=>{
     const read=async(data)=>{const img=new Image();img.src='data:image/png;base64,'+data;await img.decode();const canvas=document.createElement('canvas');canvas.width=img.width;canvas.height=img.height;const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);return ctx.getImageData(0,0,img.width,img.height).data;};
     const first=await read(a);const second=await read(b);let changed=0;
@@ -231,7 +242,6 @@ try {
   },[before.toString('base64'),after.toString('base64')]);
   const planContent=async width=>{
     await page.evaluate(()=>showPage('studio'));
-    assert.equal(await page.locator('#topbar-month').isVisible(),false);
     if(width<=640)assert.equal(await page.locator('.app-topbar').evaluate(el=>getComputedStyle(el).gridTemplateRows),'56px');
     const close=page.getByRole('button',{name:'Close content',exact:true});
     const save=page.getByRole('button',{name:'Save draft',exact:true});
@@ -608,7 +618,18 @@ try {
     assert.equal(await page.getByRole('button',{name:'Internal review',exact:true}).count(),0);
     await page.evaluate(()=>showPage('tasks'));
     console.log(`PASS mobile ${width}px: pages, drawer, cards, Board, drafts, forms, permissions and timer`);
-    if (width===390) await page.screenshot({path:'/tmp/bingeberry-mobile-390.png'});
+    await checkTopbarLogo(width);
+    if (width===390) {
+      await page.screenshot({path:'/tmp/bingeberry-mobile-390.png'});
+      await page.evaluate(()=>showPage('monthly'));
+      const title=page.locator('#monthly-checklist-title');
+      const original=await title.textContent();
+      await page.getByRole('button',{name:'Previous checklist month'}).click();
+      assert.notEqual(await title.textContent(),original);
+      await page.getByRole('button',{name:'Next checklist month'}).click();
+      assert.equal(await title.textContent(),original);
+      await page.evaluate(()=>showPage('tasks'));
+    }
     await page.evaluate(()=>window.__mobileQA.signInAsLegacyClient());
     await page.getByText('This workspace is for agency staff only. Client sign-in is disabled.',{exact:true}).waitFor();
     assert.equal(await page.locator('#app').isVisible(),false);
@@ -645,6 +666,7 @@ try {
       assert.ok(ratio<=0.0001,`Desktop ${name} changed at ${width}px (${ratio} changed pixels)`);
       assert.equal(await page.locator('#mobile-quick-add').isVisible(),false);
     }
+    await checkTopbarLogo(width);
     console.log(`PASS desktop ${width}px: identical geometry; screenshots match within 0.01% raster tolerance`);
   }
   await page.setViewportSize({width:1440,height:1000});await visit();
@@ -969,6 +991,11 @@ try {
   await work.getByRole('button',{name:'+ Add entry',exact:true}).click();
   await dialog.getByLabel('Type',{exact:true}).selectOption('meeting');
   await dialog.getByLabel('Title',{exact:true}).fill('Client kick-off');
+  const meet=dialog.getByLabel('Google Meet link');
+  await meet.fill('https://meet.google.com.example.test/abc-defg-hij');
+  await dialog.getByRole('button',{name:'Save entry',exact:true}).click();
+  await dialog.getByText('Paste a valid Google Meet link',{exact:false}).waitFor();
+  await meet.fill('https://meet.google.com/abc-defg-hij?hs=224');
   await dialog.getByText('Add members',{exact:false}).first().click();
   await dialog.getByRole('button',{name:'Add contact',exact:true}).click();
   assert.equal(await dialog.getByLabel('Guest email addresses').inputValue(),'marketing@example.com');
@@ -981,10 +1008,18 @@ try {
   await dialog.getByRole('button',{name:'Save entry',exact:true}).click();
   await work.getByRole('button',{name:'Meeting: Client kick-off',exact:true}).click();
   await dialog.getByText('Email guests: marketing@example.com, partner@example.com',{exact:true}).waitFor();
+  assert.equal(await dialog.getByRole('link',{name:'Join Google Meet'}).getAttribute('href'),'https://meet.google.com/abc-defg-hij');
   await dialog.getByRole('button',{name:'Edit entry',exact:true}).click();
   assert.equal(await dialog.getByLabel('Advance email reminder').inputValue(),'3');
   assert.deepEqual(await dialog.getByLabel('Saved client email').locator('option').allTextContents(),['marketing@example.com','partner@example.com']);
-  await dialog.getByRole('button',{name:'Close calendar entry',exact:true}).click();
+  await meet.fill('https://meet.google.com/jkl-mnop-qrs');
+  await dialog.getByLabel('Time (IST)').fill('12:00');
+  await dialog.getByRole('button',{name:'Save entry',exact:true}).click();
+  await work.getByRole('button',{name:'Meeting: Client kick-off',exact:true}).click();
+  assert.equal(await dialog.getByRole('link',{name:'Join Google Meet'}).getAttribute('href'),'https://meet.google.com/jkl-mnop-qrs');
+  page.once('dialog',async prompt=>{assert.match(prompt.message(),/Cancel this meeting/);await prompt.accept();});
+  await dialog.getByRole('button',{name:'Cancel meeting',exact:true}).click();
+  await work.getByRole('button',{name:'Meeting: Client kick-off',exact:true}).waitFor({state:'detached'});
   await work.getByRole('button',{name:'+ Add entry',exact:true}).click();
   await dialog.getByRole('button',{name:'Continue to task',exact:true}).click();
   const taskForm=page.locator('#task-modal');

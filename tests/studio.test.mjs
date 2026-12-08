@@ -498,6 +498,68 @@ test('Studio scopes private artwork, reviews, swaps and posting to the correct u
   await as(admin,"update tasks set status='done' where id=$1",[guestTask]);
   assert.deepEqual(await guestJobs(),[]);
 
+  const lifecycle=await source('migrations/20261208_meeting_email_lifecycle.sql');
+  await db.exec(lifecycle);await db.exec(lifecycle);
+  await db.query("update clients set contact='Priya' where id=$1",[brand]);
+  const [linked,unsent,invalidLink]=[87,88,89].map(id);
+  const linkedGuests=JSON.stringify({recipients:['client@example.test'],reminderHours:3});
+  const firstLink='https://meet.google.com/abc-defg-hij',nextLink='https://meet.google.com/jkl-mnop-qrs';
+  const saveLinked=(actor,id,version,link,settings,dayOverride=day,brief='Hidden')=>
+    as(actor,'select save_planner_meeting_link($1,$2,$3,$4,$5,$6)',[id,version,JSON.stringify({
+      client_id:brand,scheduled_on:dayOverride,starts_at:'11:00',kind:'meeting',title:'Meeting with guests',
+      assigned_ids:[author],brief,
+    }),'sage',link,settings]);
+  await assert.rejects(saveLinked(admin,invalidLink,null,'https://meet.google.com.evil.test/abc-defg-hij',linkedGuests),/valid Google Meet/);
+  assert.deepEqual(await as(admin,'select id from planner_entries where id=$1',[invalidLink]),[]);
+  await assert.rejects(as(author,'select * from claim_work_guest_deliveries_v2()'),/permission denied/);
+  await assert.rejects(as(author,'select work_guest_contact_name($1,$2)',[brand,'client@example.test']),/permission denied/);
+  await saveLinked(admin,linked,null,firstLink,linkedGuests);
+  assert.deepEqual(await as(author,'select meeting_url from planner_entries where id=$1',[linked]),[{meeting_url:firstLink}]);
+  const claimMeetings=async({ack=true}={})=>{
+    await db.exec('set role service_role');
+    try {
+      const {rows}=await db.query('select * from claim_work_guest_deliveries_v2()');
+      if(ack)for(const row of rows)await db.query('select finish_work_guest_delivery($1,$2,null)',[row.id,row.attempt]);
+      return rows;
+    } finally {await db.exec('reset role');}
+  };
+  const firstInvite=await claimMeetings();
+  assert.equal(firstInvite.length,1);
+  assert.equal(firstInvite[0].meeting_id,linked);
+  assert.equal(firstInvite[0].meeting_url,firstLink);
+  assert.equal(firstInvite[0].recipient_name,'Priya');
+  assert.equal(firstInvite[0].meeting_updated,false);
+  assert.equal(Object.hasOwn(firstInvite[0],'brief'),false);
+  await saveLinked(admin,linked,1,firstLink,null,day,'Different private brief');
+  assert.deepEqual(await claimMeetings(),[]);
+  await assert.rejects(saveLinked(author,linked,2,nextLink,null),/cannot edit/);
+  await saveLinked(admin,linked,2,nextLink,null);
+  const linkUpdate=await claimMeetings();
+  assert.equal(linkUpdate.length,1);
+  assert.equal(linkUpdate[0].meeting_url,nextLink);
+  assert.ok(linkUpdate[0].meeting_revision>firstInvite[0].meeting_revision);
+  assert.equal(linkUpdate[0].meeting_updated,true);
+  await saveLinked(admin,linked,3,nextLink,null,tomorrow);
+  const rescheduled=await claimMeetings();
+  assert.equal(rescheduled.length,1);
+  assert.equal(rescheduled[0].meeting_id,linked);
+  assert.equal(rescheduled[0].starts_at-linkUpdate[0].starts_at,86400000);
+  assert.equal(rescheduled[0].meeting_updated,true);
+  const pending=await db.query(`select d.meeting_revision from work_guest_deliveries d
+    join work_guest_settings g on g.id=d.settings_id where g.planner_id=$1 and d.stage='reminder'`,[linked]);
+  assert.deepEqual(pending.rows,[{meeting_revision:rescheduled[0].meeting_revision}]);
+  await saveLinked(admin,unsent,null,firstLink,linkedGuests);
+  await as(admin,'select delete_planner_entry($1,1)',[unsent]);
+  await as(admin,'select delete_planner_entry($1,4)',[linked]);
+  const cancelled=await claimMeetings();
+  assert.equal(cancelled.length,1);
+  assert.equal(cancelled[0].stage,'cancel');
+  assert.equal(cancelled[0].meeting_url,null);
+  assert.equal(cancelled[0].meeting_id,linked);
+  assert.equal(cancelled[0].meeting_revision,rescheduled[0].meeting_revision+1);
+  assert.deepEqual((await db.query('select * from work_guest_settings where planner_id=$1',[linked])).rows,[]);
+  assert.deepEqual(await claimMeetings(),[]);
+
   const [{updated_at}]=await db.query('select updated_at from profiles where id=$1',[manager]).then(result=>result.rows);
   await as(admin,'select remove_workspace_account($1,$2)',[manager,updated_at]);
   assert.deepEqual((await db.query('select owner_id from client_onboardings')).rows,[{owner_id:manager}]);

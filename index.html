@@ -77,15 +77,12 @@ button,input,select,textarea{font-family:inherit;font-size:inherit;}
   height:76px;min-height:76px;background:var(--s1);border-bottom:1px solid var(--border);
   display:flex;align-items:center;padding:0 20px;gap:12px;z-index:50;
 }
-.topbar-logo { display:inline-flex;align-items:center;justify-content:flex-start;width:116px;overflow:visible;margin-right:4px; }
-.topbar-logo-mark { height:58px;width:auto;display:block;filter:drop-shadow(0 8px 18px rgba(0,0,0,0.26)); }
+.topbar-logo { display:block;flex:none;width:clamp(126px,11vw,154px);min-width:0;margin-right:4px; }
+.topbar-logo-mark { width:100%;height:auto;display:block;filter:drop-shadow(0 8px 18px rgba(0,0,0,0.26)); }
 .topbar-divider { width:1px;height:20px;background:var(--border);flex-shrink:0; }
-.topbar-title { font-size:13px;font-weight:600;flex:1; }
-.topbar-month { display:flex;align-items:center;gap:6px;font-family:'DM Mono',monospace;font-size:11px;color:var(--lime);background:rgba(200,240,101,0.08);border:1px solid rgba(200,240,101,0.18);padding:3px 6px;border-radius:20px;letter-spacing:0.06em; }
-.month-nav-btn { width:22px;height:22px;border:none;border-radius:50%;background:transparent;color:var(--lime);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:13px;transition:background 0.12s; }
-.month-nav-btn:hover { background:rgba(200,240,101,0.12); }
-.topbar-month-label { min-width:110px;text-align:center; }
+.topbar-title { font-size:13px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .topbar-user { display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted); }
+#topbar-name { max-width:clamp(88px,15vw,192px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .avatar { width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:11px;flex-shrink:0; }
 .role-badge { font-size:10px;font-family:'DM Mono',monospace;padding:2px 8px;border-radius:20px;text-transform:uppercase;letter-spacing:0.08em; }
 .role-badge.admin { background:rgba(200,240,101,0.12);color:var(--lime);border:1px solid rgba(200,240,101,0.2); }
@@ -412,11 +409,14 @@ textarea.form-control { resize:vertical;min-height:70px; }
   .week-grid{grid-template-columns:repeat(4,1fr);}
   .users-grid{grid-template-columns:repeat(2,1fr);}
 }
+@media(min-width:641px) and (max-width:760px){
+  .app-topbar{gap:8px;padding-inline:14px;}
+}
 @media(max-width:640px){
   .sidebar{display:none;}
   .sidebar.mobile-open{display:flex;position:fixed;left:0;top:76px;bottom:0;z-index:100;width:min(280px,85vw);box-shadow:12px 0 40px #0008;}
   .mobile-menu{display:inline-flex;flex-shrink:0;}
-  .topbar-title,.topbar-divider,.topbar-month,.topbar-user .avatar,.topbar-user .role-badge{display:none;}
+  .topbar-title,.topbar-divider,.topbar-user .avatar,.topbar-user .role-badge{display:none;}
   .topbar-user{margin-left:auto;min-width:0;}
   #topbar-name{max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .auth-box{width:min(380px,100%);padding:24px;}
@@ -489,14 +489,14 @@ textarea.form-control { resize:vertical;min-height:70px; }
   <!-- Top bar -->
   <div class="app-topbar">
     <button class="btn btn-ghost mobile-menu" type="button" aria-controls="sidebar" aria-expanded="false" onclick="toggleMobileMenu(this)">Menu</button>
-    <span class="topbar-logo"><img class="topbar-logo-mark" src="./assets/bingeberry-logo.png" alt="BingeBerry logo"></span>
+    <span class="topbar-logo">
+      <!-- Frame the existing PNG without its transparent border. -->
+      <svg class="topbar-logo-mark" viewBox="64 360 952 216" role="img" aria-label="BingeBerry logo">
+        <image href="./assets/bingeberry-logo.png" width="1080" height="1080"/>
+      </svg>
+    </span>
     <div class="topbar-divider"></div>
     <span class="topbar-title" id="topbar-title">Dashboard</span>
-    <span class="topbar-month" id="topbar-month">
-      <button class="month-nav-btn" onclick="changeMonth(-1)" title="Previous month">‹</button>
-      <span class="topbar-month-label" id="topbar-month-label"></span>
-      <button class="month-nav-btn" onclick="changeMonth(1)" title="Next month">›</button>
-    </span>
     <div class="topbar-user">
       <div class="avatar" id="topbar-avatar" style="background:rgba(200,240,101,0.15);color:var(--lime)"></div>
       <span id="topbar-name"></span>
@@ -626,14 +626,19 @@ textarea.form-control { resize:vertical;min-height:70px; }
       <!-- ── MONTH ── -->
       <div class="page" id="page-month">
         <div class="page-header"><h2 id="month-page-title">This Month</h2><button class="btn btn-primary" onclick="openTaskModal()">+ Add Task</button></div>
-        <div class="panel-note">Use the month controls in the top bar to move across months and keep the task plan updated month on month.</div>
         <div class="table-tools" id="month-tools"></div>
         <div class="task-wrap"><table class="task-table"><thead><tr><th></th><th>Task / Brief</th><th>Brands</th><th>Type</th><th>Assigned</th><th>Due</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody id="month-task-body"></tbody></table></div>
       </div>
 
       <!-- ── MONTHLY CHECKLIST ── -->
       <div class="page" id="page-monthly">
-        <div class="page-header"><h2 id="monthly-checklist-title">Monthly Checklist</h2></div>
+        <div class="page-header">
+          <h2 id="monthly-checklist-title">Monthly Checklist</h2>
+          <div class="task-actions" role="group" aria-label="Checklist month">
+            <button class="btn btn-ghost btn-sm" type="button" onclick="changeChecklistMonth(-1)" aria-label="Previous checklist month">Previous</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="changeChecklistMonth(1)" aria-label="Next checklist month">Next</button>
+          </div>
+        </div>
         <div class="checklist-grid" id="checklist-grid"></div>
       </div>
 

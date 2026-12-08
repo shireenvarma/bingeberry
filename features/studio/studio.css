@@ -218,7 +218,6 @@ button.studio-day-number:hover,.studio-day-today .studio-day-number {background:
   .studio-feed {padding:0 5px 5px;}
 }
 @media(max-width:640px) {
-  #app[data-area="studio"] .app-topbar {grid-template-rows:56px;}
   .studio-controls button,.studio-segment button,.studio-primary,.workspace-mode button {min-height:44px;}
   .studio-drawer-head,.studio-drawer-body {padding-inline:15px;}
   .studio-drawer-body :is(input,textarea,select) {font-size:16px;}

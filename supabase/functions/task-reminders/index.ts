@@ -1,4 +1,5 @@
 import { createGmailTransport } from './gmail.mjs';
+import { buildGuestMessage, resendCalendarAttachment } from './guest-message.mjs';
 
 // Deploy with --no-verify-jwt. A separate scheduler secret protects this endpoint.
 let gmailSettings,gmailTransport;
@@ -30,18 +31,22 @@ Deno.serve(async (request) => {
       method: 'POST', headers: { apikey: service, authorization: `Bearer ${service}`, 'content-type': 'application/json' },
       body: JSON.stringify(args), signal: AbortSignal.timeout(15000),
     });
-    if (!response.ok) throw new Error(`Database operation failed (${response.status})`);
+    if (!response.ok) {
+      const result=await response.json().catch(()=>null);
+      throw Object.assign(new Error(`Database operation failed (${response.status})`),{code:result?.code});
+    }
     const body = await response.text();
     return body ? JSON.parse(body) : null;
   }
   let nextSendAt=0;
-  async function sendWithResend(key, email) {
+  async function sendWithResend(key, {calendar,...email}) {
     const wait=nextSendAt-Date.now();
     if(wait>0)await new Promise(resolve=>setTimeout(resolve,wait));
     nextSendAt=Date.now()+550;
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST', headers: { authorization: `Bearer ${providerKey}`, 'content-type': 'application/json', 'idempotency-key': key },
-      body: JSON.stringify(email), signal: AbortSignal.timeout(6000),
+      body: JSON.stringify({...email,...(calendar?{attachments:[resendCalendarAttachment(calendar)]}:{})}),
+      signal: AbortSignal.timeout(6000),
     });
     if (!response.ok) throw new Error(`Email provider returned ${response.status}`);
   }
@@ -63,23 +68,19 @@ Deno.serve(async (request) => {
       try {await gmail.connect();}
       catch {return Response.json({sent,claimed:jobs.length,error:'Gmail authorization failed'}, {status:503});}
     }
-    const guests = hasGuestSender ? await rpc('claim_work_guest_deliveries') : [];
+    const guests = hasGuestSender ? await rpc('claim_work_guest_deliveries_v2').catch(error=>{
+      if(error.code!=='PGRST202')throw error;
+      return rpc('claim_work_guest_deliveries');
+    }) : [];
     const sendInvitation=gmail?gmail.send:sendWithResend;
     let guestSent=0;
     for (const job of guests) {
       let error = null;
       try {
-        const kind = { meeting: 'Meeting', shoot: 'Shoot', event: 'Event', task: 'Task' }[job.kind] || 'Calendar entry';
-        const when = new Intl.DateTimeFormat('en-IN', {
-          dateStyle: 'full', ...(job.kind==='task' ? {} : { timeStyle: 'short' }), timeZone: 'Asia/Kolkata',
-        }).format(new Date(job.starts_at));
-        const title = job.title.replace(/[\r\n]+/g, ' ');
         await sendInvitation(`work-guest-${job.id}`, {
           from: inviteSender, to: [job.email],
           ...(job.reply_to ? { reply_to: job.reply_to } : {}),
-          subject: `${kind} ${job.stage==='invite' ? 'scheduled' : 'reminder'}: ${title}`,
-          text: `${title}\n${job.kind==='task' ? 'Due' : 'When'}: ${when}${job.kind==='task' ? '' : ' (IST)'}\n\n${job.reply_to
-            ? `Organizer: ${job.reply_to}\nReply to this email to contact the organizer.` : 'This email was sent by BingeBerry.'}`,
+          ...buildGuestMessage(job,inviteSender),
         });
         guestSent++;
       } catch (cause) { error = cause instanceof Error ? cause.message : 'Delivery failed'; }

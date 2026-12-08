@@ -43,8 +43,7 @@ const supabase = SUPABASE_READY
 const TODAY = new Date();
 TODAY.setHours(0, 0, 0, 0);
 let todayStr = localDate(TODAY);
-let VIEW_DATE = new Date(TODAY.getFullYear(), TODAY.getMonth(), 1);
-const MONTH_KEY = () => `${VIEW_DATE.getFullYear()}-${VIEW_DATE.getMonth()}`;
+let checklistMonth = null;
 
 const DOC_KEYS = {
   recurring: 'recurring_templates',
@@ -267,6 +266,7 @@ function clearInternalWorkspace() {
   deliverableDrawer?.dispose();deliverableDrawer=null;
   taskSocialFormat='';
   plannerCursor=null;
+  checklistMonth=null;
   lastWorkLocation={page:'dashboard'};
   financeEntries.clear();
   financeEditor?.reset();
@@ -406,7 +406,7 @@ function mdate(day) {
   return localDate(d);
 }
 
-function monthDate(day, base = VIEW_DATE) {
+function monthDate(day, base = TODAY) {
   const d = new Date(base.getFullYear(), base.getMonth(), day);
   return localDate(d);
 }
@@ -415,11 +415,11 @@ function dateInputValue(value, fallback = todayStr) {
   return value || fallback;
 }
 
-function monthLabel(base = VIEW_DATE) {
+function monthLabel(base = TODAY) {
   return base.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 }
 
-function isSameMonth(dateStr, base = VIEW_DATE) {
+function isSameMonth(dateStr, base = TODAY) {
   if (!dateStr) return false;
   const d = new Date(`${dateStr}T00:00:00`);
   return d.getFullYear() === base.getFullYear() && d.getMonth() === base.getMonth();
@@ -1534,19 +1534,15 @@ async function refreshWorkspaceFromUI({ silent = false } = {}) {
   }
 }
 
-function updateMonthDisplay() {
-  const monthTitle = `This Month · ${monthLabel(VIEW_DATE)}`;
-  const checklistTitle = `Monthly Checklist · ${monthLabel(VIEW_DATE)}`;
-  if (byId('month-page-title')) byId('month-page-title').textContent = monthTitle;
-  if (byId('monthly-checklist-title')) byId('monthly-checklist-title').textContent = checklistTitle;
-  if (byId('topbar-month-label')) byId('topbar-month-label').textContent = monthLabel(VIEW_DATE);
+function changeChecklistMonth(delta) {
+  if (currentPage !== 'monthly') return;
+  const month=checklistMonth||TODAY;
+  checklistMonth=new Date(month.getFullYear(),month.getMonth()+delta,1);
+  renderMonthly();
 }
 
-function changeMonth(delta) {
-  VIEW_DATE = new Date(VIEW_DATE.getFullYear(), VIEW_DATE.getMonth() + delta, 1);
-  updateMonthDisplay();
-  if (currentPage === 'month') renderMonth();
-  if (currentPage === 'monthly') renderMonthly();
+function checklistKey(group,index,month=checklistMonth||TODAY) {
+  return `${month.getFullYear()}-${month.getMonth()}__${inlineValue(group)}__${index}`;
 }
 
 const PAGE_TITLES = {
@@ -1627,7 +1623,6 @@ function showPage(page, options = {}) {
   const el = byId(`page-${page}`);
   if (el) el.classList.add('active');
   byId('topbar-title').textContent = PAGE_TITLES[page] || 'Dashboard';
-  byId('topbar-month').hidden = page === 'studio';
 
   changingWorkspacePage = true;
   try {
@@ -1770,7 +1765,7 @@ function getUpcomingWeekTasks() {
 }
 
 function getCurrentMonthTasks() {
-  return visibleTasks().filter((task) => isSameMonth(task.due, VIEW_DATE));
+  return visibleTasks().filter((task) => isSameMonth(task.due));
 }
 
 function getMyAssignedTasks() {
@@ -2202,7 +2197,8 @@ function renderWeek() {
 }
 
 function renderMonth() {
-  updateMonthDisplay();
+  refreshToday();
+  byId('month-page-title').textContent = `This Month · ${monthLabel()}`;
   renderTaskTools('month', 'month-tools');
   const monthTasks = sortTasksForView(getCurrentMonthTasks(), 'month', true);
   fillTable('month-task-body', monthTasks, 'full', { viewKey: 'month', lockDoneOrder: true });
@@ -2210,17 +2206,19 @@ function renderMonth() {
 }
 
 function renderMonthly() {
-  updateMonthDisplay();
+  refreshToday();
+  const month=checklistMonth||TODAY;
+  byId('monthly-checklist-title').textContent = `Monthly Checklist · ${monthLabel(month)}`;
   let html = '';
   for (const [group, items] of Object.entries(DB.checklistDef)) {
     let done = 0;
     const rows = items.map((item, index) => {
-      const key = `${MONTH_KEY()}__${inlineValue(group)}__${index}`;
+      const key = checklistKey(group,index,month);
       const checked = DB.checklist[key] || false;
       if (checked) done += 1;
       return `<div class="cl-item ${checked ? 'checked' : ''}" id="cli-${inlineValue(group)}-${index}">
         <input type="checkbox" class="ck" ${checked ? 'checked' : ''} onchange="toggleChecklist('${inlineValue(group)}',${index})">
-        <div class="ci-text"><div class="ci-title">${escapeTaskText(item.label)}</div><div class="ci-meta">Due ${escapeTaskText(item.day)}${['st', 'nd', 'rd'][item.day - 1] || 'th'} · ${fmtDate(monthDate(item.day))}</div></div>
+        <div class="ci-text"><div class="ci-title">${escapeTaskText(item.label)}</div><div class="ci-meta">Due ${escapeTaskText(item.day)}${['st', 'nd', 'rd'][item.day - 1] || 'th'} · ${fmtDate(monthDate(item.day,month))}</div></div>
       </div>`;
     }).join('');
     const pct = items.length ? Math.round((done / items.length) * 100) : 0;
@@ -2230,7 +2228,7 @@ function renderMonthly() {
 }
 
 async function toggleChecklist(group, idx) {
-  const key = `${MONTH_KEY()}__${inlineValue(group)}__${idx}`;
+  const key = checklistKey(group,idx);
   const checked = !DB.checklist[key];
   try {
     await rpc('set_checklist_item', { p_key: key, p_checked: checked });
@@ -3771,7 +3769,6 @@ function initApp() {
   roleBadge.textContent = user.role;
   roleBadge.className = `role-badge ${user.role}`;
 
-  updateMonthDisplay();
   buildNavClientList();
   if (byId('nav-guidelines-item')) byId('nav-guidelines-item').style.display = visibleClients().length ? '' : 'none';
   restoreFocusTimer();
@@ -3927,7 +3924,7 @@ Object.assign(window, {
   toggleAuthMode: () => setAuthMode(authMode === 'signin' ? 'signup' : 'signin'),
   closeSignupConfirmation,
   resendSignupConfirmation,
-  changeMonth,
+  changeChecklistMonth,
   showPage,
   openTaskView,
   setFilter,

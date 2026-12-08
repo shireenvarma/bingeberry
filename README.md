@@ -347,10 +347,25 @@ before, or none. The one-day option falls back to three hours for short notice;
 if that time has also passed, only the invitation is queued. Rescheduling
 replaces pending emails; removing an entry stops pending delivery.
 
+For a meeting, paste a join URL in **Google Meet link**. Meeting emails include
+the scheduled date and time (IST), the link, and a greeting that uses the saved
+contact name when the email identifies that contact. Invitations include a
+30-minute calendar event. Changes to the title, time, or link send an update;
+**Cancel meeting** stops pending reminders and sends a cancellation to guests
+who were already notified of the upcoming meeting. Calendar updates and
+cancellations use the same event ID. These messages do not create or revoke
+the Google Meet room itself.
+
+If guest email is already live, apply
+`supabase/migrations/20261208_meeting_email_lifecycle.sql`, redeploy
+`task-reminders`, then deploy the frontend. Keep the existing Gmail credentials,
+Vault secrets, and Cron job. No new Google permission is needed.
+
 Enable delivery in this order:
 
 1. After Calendar Refinement, run
-   `supabase/migrations/20261207_workspace_guest_invitations.sql`.
+   `supabase/migrations/20261207_workspace_guest_invitations.sql`, then
+   `supabase/migrations/20261208_meeting_email_lifecycle.sql`.
 2. Configure one sender: **Google Workspace** (see below) or **Resend**.
    Edge Functions need the existing `REMINDER_CRON_SECRET`, even when
    sending through Gmail. Create it if the worker is not configured.

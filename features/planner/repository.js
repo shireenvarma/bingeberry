@@ -4,7 +4,7 @@ import {getWorkGuests} from './guest-invitations.js';
 const summary='id,client_id,scheduled_on,starts_at,kind,format,title,assigned_ids,created_by,version';
 const mapEntry=row=>({id:row.id,clientId:row.client_id,date:row.scheduled_on,time:row.starts_at,
   kind:row.kind,format:row.format,title:row.title,brief:row.brief,refs:row.refs,
-  assignees:row.assigned_ids,creator:row.created_by,version:row.version,calendarColor:row.calendar_color,
+  assignees:row.assigned_ids,creator:row.created_by,version:row.version,calendarColor:row.calendar_color,meetingUrl:row.meeting_url,
   checked:Boolean(row.planner_reminder_checks?.length)});
 const upgraded=summary+',calendar_color,planner_reminder_checks(user_id)';
 const migrationMissing=error=>['42703','PGRST200','PGRST202','PGRST204','42P01'].includes(error?.code);
@@ -37,7 +37,8 @@ export function createPlannerRepository(supabase,ensureSession) {
     async get(actor,id) {
       await verify(actor);
       const query=fields=>supabase.from('planner_entries').select(fields+',brief,refs').eq('id',id).maybeSingle();
-      let result=await query(upgraded);
+      let result=await query(upgraded+',meeting_url');
+      if(migrationMissing(result.error))result=await query(upgraded);
       if(migrationMissing(result.error))result=await query(summary);
       const row=check(result);
       if(!row)throw new Error('This entry is no longer available.');
@@ -50,6 +51,13 @@ export function createPlannerRepository(supabase,ensureSession) {
         kind:entry.kind,format:entry.kind==='social'?entry.format:null,title:entry.title,
         brief:entry.brief,refs:entry.refs,assigned_ids:entry.assignees,
       }};
+      if(entry.meetingUrlChanged) {
+        const result=await supabase.rpc('save_planner_meeting_link',{
+          ...args,p_color:entry.calendarColor||null,p_meeting_url:entry.meetingUrl||null,p_guests:entry.guestChanges||null,
+        });
+        if(result.error?.code==='PGRST202')throw new Error('Google Meet links are not set up yet. Ask your admin to apply the meeting email migration.');
+        return check(result);
+      }
       if(entry.guestChanges) {
         const result=await supabase.rpc('save_invited_planner_entry',
           {...args,p_color:entry.calendarColor||null,p_guests:entry.guestChanges});

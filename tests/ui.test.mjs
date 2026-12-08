@@ -178,7 +178,7 @@ test('Studio keeps the selected brand, preserves the active month on render, and
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(doc.querySelector('#app .page.active').id,'page-studio');
  assert.equal(doc.getElementById('app').dataset.area,'studio');
- assert.equal(doc.getElementById('topbar-month').hidden,true);
+ assert.equal(doc.getElementById('topbar-month'),null);
  assert.equal(doc.querySelector('[data-studio-client]').value,'other');
  doc.querySelector('[data-studio-action="next"]').click();
  await new Promise(resolve=>setImmediate(resolve));
@@ -187,10 +187,27 @@ test('Studio keeps the selected brand, preserves the active month on render, and
  assert.equal(reads.length,2);assert.notEqual(reads[0][2],reads[1][2]);
  doc.querySelector('[data-workspace-area="work"]').click();
  assert.equal(doc.querySelector('#app .page.active').id,'page-clients');
- assert.equal(doc.getElementById('topbar-month').hidden,false);
+ assert.equal(doc.getElementById('topbar-month'),null);
  run(`showAuthScreen();`);
  assert.equal(doc.getElementById('studio-root').textContent,'');
  assert.equal(run('studio'),null);dom.window.close();
+});
+
+test('the legacy checklist moves across months without changing the current task month',()=>{
+ const {dom,run}=app();const doc=dom.window.document;
+ run("showPage('monthly');");
+ const title=doc.getElementById('monthly-checklist-title');
+ const original=title.textContent,originalKey=run("checklistKey('Brand',0)");
+ run('changeChecklistMonth(-1)');
+ assert.notEqual(title.textContent,original);
+ assert.notEqual(run("checklistKey('Brand',0)"),originalKey);
+ run("showPage('month');");
+ assert.equal(doc.getElementById('month-page-title').textContent,'This Month · '+run('monthLabel(TODAY)'));
+ run("showPage('monthly');");
+ run('changeChecklistMonth(1)');
+ assert.equal(title.textContent,original);
+ assert.equal(run("checklistKey('Brand',0)"),originalKey);
+ dom.window.close();
 });
 
 test('the client deletion confirmation mentions ideas and can be cancelled before any request',async()=>{

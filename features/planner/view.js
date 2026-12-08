@@ -94,6 +94,11 @@ export function plannerForm(ctx,entry,locked) {
           <label>Time (IST) <input class="form-control" name="time" type="time" value="${e(displayTime(entry.time))}"></label>
           <label data-planner-format>Format <select class="form-control" name="format" aria-label="Format">${choices(FORMATS,entry.format||'post')}</select></label>
         </div>
+        <label data-planner-meet hidden>Google Meet link
+          <input class="form-control" name="meetingUrl" type="url" maxlength="500" aria-describedby="planner-meet-hint"
+            value="${e(entry.meetingUrl||'')}" placeholder="https://meet.google.com/abc-defg-hij">
+          <small class="planner-context" id="planner-meet-hint">Optional. Paste a join link from Google Meet. Guests will get it in their invitation and reminder.</small>
+        </label>
         <label>Color <select class="form-control" name="color">${choices({'' :'Use type color',...CALENDAR_COLORS},entry.calendarColor||'')}</select></label>
         <label>Assigned to <select class="form-control" name="assignees" multiple size="3" aria-label="Assigned to" aria-describedby="planner-assignment-hint">
           ${ctx.people.map(person=>option(person.id,person.name,entry.assignees.includes(person.id)?person.id:null)).join('')}
@@ -118,12 +123,14 @@ export function plannerDetails(entry,ctx,editable,loading=false) {
     <button type="button" class="btn btn-ghost btn-sm" data-planner-dialog="close" aria-label="Close calendar entry">&times;</button></div>
     <div class="planner-dialog-body"><p class="planner-context">${e(plannerDateLabel(entry.date))}${entry.time?' &middot; '+e(displayTime(entry.time)):''}
       &middot; ${e(ctx.brandName(entry.clientId))}</p>
-      <p>Assigned to: ${e(names.join(', '))}</p>${entry.brief?`<p class="planner-brief">${e(entry.brief)}</p>`:''}
+      <p>Assigned to: ${e(names.join(', '))}</p>
+      ${entry.kind==='meeting'&&entry.meetingUrl?`<div class="planner-links"><a href="${e(safeUrl(entry.meetingUrl))}" target="_blank" rel="noopener noreferrer">Join Google Meet</a></div>`:''}
+      ${entry.brief?`<p class="planner-brief">${e(entry.brief)}</p>`:''}
       ${hasGuests(entry.guests)?`<p class="planner-context">Email guests: ${e(entry.guests.recipients.join(', '))}${entry.guests.includeAssignees?`${entry.guests.recipients.length?' and ':''}assigned teammates`:''}</p>`:''}
       ${loading?'<p class="planner-context" data-planner-detail-loading role="status">Loading entry details...</p>':''}
       ${refs.length?`<div class="planner-links">${refs.map((url,i)=>`<a href="${e(url)}" target="_blank" rel="noopener noreferrer">Reference ${i+1}</a>`).join('')}</div>`:''}
       <p class="planner-notice" role="alert" data-planner-error hidden></p></div>
-    <div class="planner-dialog-foot">${editable?`<button type="button" class="btn btn-danger btn-sm" data-planner-dialog="delete">Delete</button>
+    <div class="planner-dialog-foot">${editable?`<button type="button" class="btn btn-danger btn-sm" data-planner-dialog="delete">${entry.kind==='meeting'?'Cancel meeting':'Delete'}</button>
       <button type="button" class="btn btn-primary btn-sm" data-planner-dialog="edit">Edit entry</button>`:
       '<button type="button" class="btn btn-ghost btn-sm" data-planner-dialog="close">Close</button>'}</div>`;
 }

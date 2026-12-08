@@ -2,10 +2,18 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {PGlite} from '@electric-sql/pglite';
-import {isPlannerDate,plannerWindow,projectCalendarTasks,projectRecurring,shiftPlannerWindow} from '../features/planner/model.js';
+import {googleMeetUrl,isPlannerDate,plannerWindow,projectCalendarTasks,projectRecurring,shiftPlannerWindow} from '../features/planner/model.js';
 import {calendarColor,calendarHolidays} from '../features/planner/calendar-options.js';
 import {parseGuestEmails} from '../features/planner/guest-invitations.js';
 
+test('meeting links are limited to Google Meet join URLs and discard tracking parameters',()=>{
+  assert.equal(googleMeetUrl(' https://meet.google.com/ABC-defg-hij?hs=122#test '),'https://meet.google.com/abc-defg-hij');
+  assert.equal(googleMeetUrl(''),'');
+  for(const value of ['https://meet.google.com.example.com/abc-defg-hij','http://meet.google.com/abc-defg-hij',
+    'https://meet.google.com/lookup/agency','https://meet.google.com@other.example/abc-defg-hij']) {
+    assert.throws(()=>googleMeetUrl(value),/valid Google Meet link/);
+  }
+});
 test('guest emails are normalized, deduplicated, validated and bounded',()=>{
   assert.deepEqual(parseGuestEmails(' CLIENT@example.com, client@example.com\nteam+event@example.org '),
     ['client@example.com','team+event@example.org']);
