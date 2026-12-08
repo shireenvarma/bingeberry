@@ -16,13 +16,11 @@ test('unified navigation exposes one Tasks route, opens ancestors and remembers 
  assert.equal(doc.querySelector('#workspace-navigation [data-task-view],#workspace-navigation [data-page="week"],#workspace-navigation [data-page="month"]'),null);
  doc.querySelector('[data-page="tasks"]').click();doc.querySelector('[data-page="clients"]').click();
  assert.deepEqual(pages,['tasks','clients']);
- const checklist=doc.querySelector('[data-nav-group="work"] > [data-page="monthly"]');
- assert.equal(checklist.textContent,'Monthly Checklist');
+ assert.equal(doc.querySelector('#workspace-navigation :is([data-page="monthly"],[data-page="recurring"],[data-page="mywork"])'),null);
+ assert.equal(doc.getElementById('tasks-mine').textContent,'Assigned to me');
+ assert.equal(doc.getElementById('tasks-repeat-settings').textContent,'Manage repeats');
+ assert.equal(doc.querySelector('#page-settings [onclick="showPage(\'monthly\')"]').textContent,'Open legacy checklist');
  assert.equal(doc.querySelector('[data-nav-group="planning"]'),null);
- checklist.click();
- assert.equal(pages.at(-1),'monthly');
- nav.sync({userId:'admin',page:'monthly',taskView:'all'});
- assert.equal(checklist.getAttribute('aria-current'),'page');
  nav.sync({userId:'admin',page:'client-ideas',taskView:'all'});
  assert.equal(doc.querySelector('[aria-current="page"]').dataset.page,'clients');
  assert.equal(doc.querySelector('#workspace-navigation :is([data-page="onboarding"],[data-page="client-sharing"])'),null);

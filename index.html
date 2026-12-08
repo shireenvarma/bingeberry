@@ -6,6 +6,7 @@
 <title>BingeBerry</title>
 <link rel="stylesheet" href="./task-details.css">
 <link rel="stylesheet" href="./task-board.css">
+<link rel="stylesheet" href="./features/planner/planner.css">
 <link rel="icon" type="image/png" href="./assets/bingeberry-mark.png">
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=DM+Sans:wght@300;400;500;600&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
@@ -160,8 +161,14 @@ button,input,select,textarea{font-family:inherit;font-size:inherit;}
 .task-table tr:hover td { background:rgba(255,255,255,0.015); }
 .task-table tr.is-done td { opacity:0.38; }
 .task-table tr.is-done .t-name { text-decoration:line-through; }
-.task-select { display:flex;align-items:center;gap:5px;font-size:10px;color:var(--muted);margin-bottom:8px;white-space:nowrap; }
-.task-selection-tools:not([hidden]) { display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;font-size:12px;color:var(--muted); }
+.task-table-actions { display:flex;align-items:center;gap:8px;flex-wrap:wrap; }
+#start-task-selection:not([hidden]) { margin-bottom:12px; }
+.task-checkbox-target { display:inline-flex;align-items:center;justify-content:center;min-width:24px;min-height:24px;cursor:pointer; }
+.task-selection-checkbox { accent-color:var(--lime);cursor:pointer; }
+.task-selection-tools:not([hidden]) { display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding:10px 12px;background:var(--s2);border:1px solid var(--border);border-radius:var(--r); }
+.task-selection-tools [role="status"] { margin-right:auto;font-size:12px;font-weight:600; }
+#main-task-body [data-selected] td { background:var(--s2); }
+#main-task-body .is-done td:has(.task-selection-checkbox) { opacity:1; }
 .t-name { font-weight:500;font-size:13px;max-width:240px; }
 .t-notes { font-size:11px;color:var(--muted);margin-top:2px;max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .empty-row td { text-align:center;padding:28px;color:var(--muted);font-size:13px; }
@@ -511,10 +518,7 @@ textarea.form-control { resize:vertical;min-height:70px; }
         <button class="nav-item" data-page="dashboard">Overview</button>
         <details class="nav-group" data-nav-group="work" data-default-open="true" open>
           <summary>Work</summary>
-          <button class="nav-item" data-page="mywork">My Work</button>
           <button class="nav-item" data-page="tasks">Tasks<span class="nav-count" id="nc-all">0</span></button>
-          <button class="nav-item" data-page="monthly">Monthly Checklist</button>
-          <button class="nav-item" data-page="recurring">Recurring Work</button>
         </details>
         <button class="nav-item" data-page="clients">Clients</button>
         <details class="nav-group" data-nav-group="tools">
@@ -543,6 +547,7 @@ textarea.form-control { resize:vertical;min-height:70px; }
           <h2>Dashboard</h2>
           <button class="btn btn-primary" onclick="openTaskModal()">+ Add Task</button>
         </div>
+        <section class="card work-today" id="work-today" aria-label="Today's progress"></section>
         <div id="reminder-banners"></div>
         <div class="stats-grid" id="stats-grid"></div>
         <div id="team-updates-block" style="display:none">
@@ -561,9 +566,20 @@ textarea.form-control { resize:vertical;min-height:70px; }
       <div class="page" id="page-tasks">
         <div class="page-header">
           <h2 id="tasks-page-title">All Tasks</h2>
-          <button class="btn btn-primary" onclick="openTaskModal()">+ Add Task</button>
+          <div class="task-actions">
+            <button class="btn btn-ghost btn-sm" id="tasks-repeat-settings" type="button" onclick="showPage('recurring')" hidden>Manage repeats</button>
+            <button class="btn btn-primary" id="tasks-add-task" onclick="openTaskModal()">+ Add Task</button>
+          </div>
         </div>
-        <div class="mobile-task-summary" style="display:none"><button type="button" id="mobile-filter-toggle" class="btn btn-ghost" aria-expanded="false" aria-controls="filter-bar" onclick="toggleMobileFilters()">Filters</button><span id="mobile-task-count"></span></div>
+        <div class="task-view-switch task-audience" role="group" aria-label="Tasks audience">
+          <button type="button" id="tasks-mine" aria-pressed="false" onclick="setTaskAudience('mine')">Assigned to me</button>
+          <button type="button" id="tasks-everyone" aria-pressed="true" onclick="setTaskAudience('all')">All work</button>
+        </div>
+        <details class="card assigned-work" id="assigned-calendar-work" hidden>
+          <summary>My reminders and scheduled work</summary>
+          <div data-assigned-work-list></div>
+        </details>
+        <div class="mobile-task-summary" id="mobile-task-summary" style="display:none"><button type="button" id="mobile-filter-toggle" class="btn btn-ghost" aria-expanded="false" aria-controls="filter-bar" onclick="toggleMobileFilters()">Filters</button><span id="mobile-task-count"></span></div>
         <div class="filter-bar" id="filter-bar"></div>
         <div class="task-view-toolbar">
           <label class="task-scope">Show <select id="task-scope" class="form-control" aria-label="Task scope">
@@ -574,18 +590,28 @@ textarea.form-control { resize:vertical;min-height:70px; }
           <div class="task-view-switch" role="group" aria-label="Task view">
             <button type="button" id="task-view-table" aria-pressed="true" onclick="setTaskLayout('table')">Table</button>
             <button type="button" id="task-view-board" aria-pressed="false" onclick="setTaskLayout('board')">Board</button>
+            <button type="button" id="task-view-calendar" aria-pressed="false" onclick="setTaskLayout('calendar')">Calendar</button>
           </div>
         </div>
         <div class="table-tools" id="tasks-tools"></div>
         <p class="task-view-note" id="task-view-note"></p>
         <div id="task-table-view">
-        <button type="button" id="mobile-quick-add" class="btn btn-ghost" style="display:none" aria-expanded="false" aria-controls="main-task-body" onclick="toggleMobileQuickAdd()">Quick Add</button>
-        <div class="task-selection-tools" id="task-selection-tools" hidden></div>
-        <div class="task-wrap"><table class="task-table"><thead><tr><th></th><th>Task / Brief</th><th>Brands</th><th>Type</th><th>Assigned</th><th>Due</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody id="main-task-body"></tbody></table></div>
+        <div class="task-table-actions">
+          <button type="button" id="mobile-quick-add" class="btn btn-ghost" style="display:none" aria-expanded="false" aria-controls="main-task-body" onclick="toggleMobileQuickAdd()">Quick Add</button>
+          <button type="button" id="start-task-selection" class="btn btn-ghost btn-sm" aria-controls="task-selection-tools main-task-body" onclick="setTaskSelectionMode(true)" hidden>Select tasks</button>
+        </div>
+        <div class="task-selection-tools" id="task-selection-tools" role="group" aria-label="Bulk task actions" hidden>
+          <span id="task-selection-count" role="status" aria-atomic="true"></span>
+          <button type="button" id="select-all-tasks" class="btn btn-ghost btn-sm" onclick="toggleSelectAllTasks()">Select all visible</button>
+          <button type="button" id="cancel-task-selection" class="btn btn-ghost btn-sm" onclick="setTaskSelectionMode(false)">Cancel</button>
+          <button type="button" id="delete-selected-tasks" class="btn btn-danger btn-sm" onclick="deleteSelectedTasks()" disabled>Delete selected</button>
+        </div>
+        <div class="task-wrap"><table class="task-table"><thead><tr><th scope="col" id="task-checkbox-heading" aria-label="Completion"></th><th>Task / Brief</th><th>Brands</th><th>Type</th><th>Assigned</th><th>Due</th><th>Priority</th><th>Status</th><th></th></tr></thead><tbody id="main-task-body"></tbody></table></div>
         </div>
         <p id="mobile-board-hint" class="panel-note" style="display:none" hidden>Swipe across columns. To move a task, press and hold its card or use Move to.</p>
         <div class="task-board" id="task-board" aria-label="Tasks by status" hidden></div>
         <p class="sr-only" id="task-board-message" role="status" aria-live="polite"></p>
+        <div id="task-calendar" hidden></div>
       </div>
 
       <!-- ── WEEK ── -->
@@ -681,6 +707,10 @@ textarea.form-control { resize:vertical;min-height:70px; }
       <!-- ── SETTINGS ── -->
       <div class="page" id="page-settings">
         <div class="page-header"><h2>Settings</h2></div>
+        <div class="card planning-history">
+          <h3>Planning history</h3><p class="form-hint">The previous monthly checklist is still available. Add repeating tasks from the calendar for new work.</p>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="showPage('monthly')">Open legacy checklist</button>
+        </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
           <div class="card"><div style="font-size:13px;font-weight:600;margin-bottom:14px">Email Reminders</div><p style="color:var(--muted);font-size:13px;line-height:1.7">Set reminder dates and times on a task. Reminders use the agency timezone (India) and run even when the dashboard is closed.</p><p style="color:var(--muted);font-size:13px;margin-top:12px">An administrator must configure the delivery service before reminders can be emailed.</p></div>
           <div class="card">
@@ -729,6 +759,7 @@ textarea.form-control { resize:vertical;min-height:70px; }
     </div>
     <div class="modal-body">
       <input type="hidden" id="edit-task-id">
+      <p class="panel-note" id="t-social-hint" hidden></p>
       <div class="form-group">
         <label class="form-label">Task Name *</label>
         <input class="form-control" id="t-name" placeholder="e.g. Create April grid for BINGE">
@@ -770,6 +801,13 @@ textarea.form-control { resize:vertical;min-height:70px; }
           </select>
         </div>
       </div>
+      <div class="form-group">
+        <label class="form-label" for="t-calendar-color">Calendar color</label>
+        <select class="form-control" id="t-calendar-color">
+          <option value="">Use task color</option><option value="sage">Sage</option><option value="sky">Sky</option>
+          <option value="amber">Amber</option><option value="rose">Rose</option><option value="plum">Plum</option><option value="slate">Slate</option>
+        </select>
+      </div>
       <div class="form-row">
         <div class="form-group">
           <label class="form-label">Assigned To</label>
@@ -810,6 +848,7 @@ textarea.form-control { resize:vertical;min-height:70px; }
         <div id="task-reminders-list"></div>
         <button class="btn btn-ghost btn-sm" type="button" onclick="addReminderRow()">+ Add Reminder</button>
       </div>
+      <div class="form-group" id="t-guests"></div>
     </div>
     <div class="modal-footer">
       <button class="btn btn-ghost" onclick="closeModal('task-modal')">Cancel</button>
@@ -899,8 +938,9 @@ textarea.form-control { resize:vertical;min-height:70px; }
         <input class="form-control" id="c-contact" placeholder="Client contact person">
       </div>
       <div class="form-group">
-        <label class="form-label">Contact Email</label>
-        <input class="form-control" id="c-email" placeholder="client@email.com">
+        <label class="form-label" for="c-email">Contact emails</label>
+        <input class="form-control" id="c-email" inputmode="email" maxlength="7680" aria-describedby="c-email-hint" placeholder="client@example.com, producer@example.com">
+        <p class="form-hint" id="c-email-hint">Separate addresses with commas. Saved contacts can be picked when inviting members.</p>
       </div>
     </div>
     <div class="modal-footer">

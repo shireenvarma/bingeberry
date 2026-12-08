@@ -13,6 +13,13 @@ import { createMobileNavigation } from '../mobile-navigation.js';
 import { createWorkspaceNavigation } from '../navigation/workspace-navigation.js';
 import { createWorkspaceHistory, createWorkspaceLocation } from '../navigation/workspace-location.js';
 import { createClientFinanceEditor } from '../features/finance/client-finances.js';
+import { createPlanner } from '../features/planner/controller.js';
+import { createPlannerRepository } from '../features/planner/repository.js';
+import { createDeliverableDrawer } from '../features/studio/deliverable-drawer.js';
+import { BRIEF_FEED_ORDER, FEED_FORMATS } from '../features/studio/model.js';
+import { assignedWork } from '../features/planner/assigned-work.js';
+import { calendarColor } from '../features/planner/calendar-options.js';
+import { addSavedGuest, getWorkGuests, guestFields, hasGuests, parseGuestEmails, readGuestFields, showGuestContacts } from '../features/planner/guest-invitations.js';
 import { matchesTaskView, TASK_VIEWS } from '../navigation/task-views.js';
 import { createIdeaStation } from '../features/clients/ideas/controller.js';
 import { createIdeaRepository } from '../features/clients/ideas/repository.js';
@@ -30,8 +37,9 @@ function app(authClient = null) {
  const context={...utils,window:dom.window,document:dom.window.document,localStorage:dom.window.localStorage,
   BINGEBERRY_CONFIG:authClient ? {supabaseUrl:'https://example.supabase.co',supabaseAnonKey:'test'} : {},createClient:()=>authClient,
   taskBriefContent,escapeTaskText,renderTaskFilters,attachTaskDragAndDrop,createTaskDetails,renderTaskBoard,BOARD_STATUSES,createMobileNavigation,
-  createWorkspaceNavigation,createWorkspaceHistory,createWorkspaceLocation,matchesTaskView,TASK_VIEWS,createIdeaStation,createIdeaRepository,createStudio,createStudioRepository,bindTheme,createClientFinanceEditor,
-  canReviewLogin,createPeopleDirectory,loadAccountProfiles,removeWorkspaceAccount,
+  createWorkspaceNavigation,createWorkspaceHistory,createWorkspaceLocation,matchesTaskView,TASK_VIEWS,createIdeaStation,createIdeaRepository,createStudio,createStudioRepository,bindTheme,createClientFinanceEditor,createPlanner,createPlannerRepository,
+  canReviewLogin,createPeopleDirectory,loadAccountProfiles,removeWorkspaceAccount,createDeliverableDrawer,BRIEF_FEED_ORDER,FEED_FORMATS,assignedWork,calendarColor,
+  addSavedGuest,getWorkGuests,guestFields,hasGuests,parseGuestEmails,readGuestFields,showGuestContacts,
   crypto:globalThis.crypto,URL:globalThis.URL,URLSearchParams,Blob,console:{...console,error:()=>{}},structuredClone,
   setTimeout:()=>1,clearTimeout:()=>{},setInterval:()=>1,clearInterval:()=>{},confirm:()=>true};
  vm.createContext(context);vm.runInContext(source,context);
@@ -67,7 +75,8 @@ test('signing out from Idea Station and signing back in as a teammate resets rou
  run(`showAuthScreen();ensureProfile=async()=>({role:'team',approved:true});
  loadWorkspace=async()=>{DB.users=[{id:'second',name:'Second user',role:'team',clients:[],color:'#abcdef',approved:true}];};`);
  await context.hydrateFromSession({id:'second'});
- assert.equal(doc.querySelector('#app .page.active').id,'page-mywork');
+ assert.equal(doc.querySelector('#app .page.active').id,'page-tasks');
+ assert.equal(doc.getElementById('tasks-mine').getAttribute('aria-pressed'),'true');
  assert.equal(run('activeFilters.client'),'All');assert.equal(run('activeTaskView'),'all');
  assert.equal(doc.getElementById('main-content').scrollTop,0);
  assert.equal(doc.querySelector('#idea-station-root [name="title"]'),null);
@@ -102,7 +111,7 @@ test('a teammate resumes their saved task view; unavailable or invalid tab stora
  assert.equal(doc.getElementById('task-scope').value,'month');
  location.save('user',{page:'client-portal'});
  run('initApp()');
- assert.equal(doc.querySelector('#app .page.active').id,'page-mywork');
+ assert.equal(doc.querySelector('#app .page.active').id,'page-tasks');
  storage.setItem(storage.key(0),'not json');
  assert.equal(location.read('user'),null);
  Object.defineProperty(dom.window,'sessionStorage',{get(){throw new Error('Storage blocked');}});
@@ -142,7 +151,7 @@ test('restoring Studio validates the saved brand, month and review permission',a
  assert.equal(doc.querySelector('[data-studio-view="review"]'),null);
  assert.equal(location.read('user').studio.clientId,'brand');
  doc.querySelector('[data-workspace-area="work"]').click();
- assert.equal(doc.querySelector('#app .page.active').id,'page-mywork');
+ assert.equal(doc.querySelector('#app .page.active').id,'page-tasks');
  dom.window.close();
 });
 
@@ -564,6 +573,65 @@ test('team members cannot use Quick Add but can open normal Add Task',async()=>{
  assert.ok(dom.window.document.getElementById('task-modal').classList.contains('open'));
  run("CURRENT_USER.role='manager';renderTasksPage()");
  assert.ok(dom.window.document.getElementById('qa-name'));
+ dom.window.close();
+});
+
+test('task rows switch between completion and permitted bulk selection without losing quick-add drafts',()=>{
+ const {dom,run,context}=app();const doc=dom.window.document;
+ const row=id=>doc.querySelector(`#main-task-body [data-task-id="${id}"]`);
+ run(`CURRENT_USER.role='manager'; DB.tasks=[
+  {id:'a',name:'Assigned brand',clientIds:['brand'],assignedIds:['user'],type:'Personal',status:'todo',priority:'Medium',due:todayStr,sortOrder:1},
+  {id:'b',name:'Other brand',clientIds:['other'],assignedIds:['user'],type:'Personal',status:'done',priority:'Medium',due:todayStr,sortOrder:2}
+ ];bindBaseEvents();showPage('tasks');`);
+ assert.equal(row('a').querySelectorAll('input[type=checkbox]').length,1);
+ assert.equal(row('a').querySelector('input').getAttribute('aria-label'),'Complete Assigned brand');
+ assert.equal(row('b').querySelector('input').checked,true);
+ assert.equal(doc.getElementById('task-selection-tools').hidden,true);
+ doc.getElementById('qa-name').value='Keep this draft';
+ context.setTaskSelectionMode(true);
+ assert.equal(doc.getElementById('qa-name'),null);
+ assert.equal(row('a').querySelectorAll('input[type=checkbox]').length,1);
+ assert.equal(row('a').querySelector('input').getAttribute('aria-label'),'Select Assigned brand');
+ assert.equal(row('b').querySelector('input'),null);
+ context.selectTaskForDeletion('b',true);
+ assert.equal(doc.getElementById('task-selection-count').textContent,'0 selected');
+ context.toggleSelectAllTasks();
+ assert.equal(doc.getElementById('task-selection-count').textContent,'1 selected');
+ assert.equal(row('a').hasAttribute('data-selected'),true);
+ assert.equal(run("DB.tasks[0].status"),'todo');
+ doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+ assert.equal(doc.getElementById('task-selection-tools').hidden,true);
+ assert.equal(doc.getElementById('qa-name').value,'Keep this draft');
+ context.setTaskSelectionMode(true);context.toggleSelectAllTasks();
+ context.setTaskLayout('board');context.setTaskLayout('table');
+ assert.equal(doc.getElementById('task-selection-tools').hidden,true);
+ run("CURRENT_USER.role='team';renderTasksPage();setTaskSelectionMode(true);");
+ assert.equal(doc.getElementById('start-task-selection').hidden,true);
+ assert.equal(doc.querySelectorAll('#main-task-body .task-selection-checkbox').length,0);
+ dom.window.close();
+});
+
+test('bulk deletion requires confirmation and excludes tasks no longer visible',async()=>{
+ const requests=[];
+ const {dom,run,context}=app({
+  auth:{getSession:async()=>({data:{session:{user:{id:'user'}}}})},
+  from:table=>({delete:()=>({in:(column,ids)=>({select:async()=>{
+   requests.push({table,column,ids:[...ids]});return {data:ids.map(id=>({id})),error:null};
+  }})})}),
+ });
+ run(`DB.tasks=['a','b','c'].map((id,i)=>({id,name:'Task '+id,clientIds:['brand'],assignedIds:['user'],
+  type:'Personal',status:i===2?'progress':'todo',priority:'Medium',due:todayStr,sortOrder:i}));
+ loadWorkspace=async()=>{};showPage('tasks');setTaskSelectionMode(true);toggleSelectAllTasks();setFilter('status','todo');`);
+ assert.equal(dom.window.document.getElementById('task-selection-count').textContent,'2 selected');
+ context.confirm=()=>false;
+ await context.deleteSelectedTasks();
+ assert.deepEqual(requests,[]);
+ context.confirm=message=>{assert.match(message,/Permanently delete 2 selected tasks/);return true;};
+ await context.deleteSelectedTasks();
+ assert.deepEqual(requests,[{table:'tasks',column:'id',ids:['a','b']}]);
+ assert.equal(run('DB.tasks.length'),1);
+ assert.equal(run('DB.tasks[0].id'),'c');
+ assert.equal(dom.window.document.getElementById('task-selection-tools').hidden,true);
  dom.window.close();
 });
 

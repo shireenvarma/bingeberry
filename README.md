@@ -264,6 +264,153 @@ the same sign-in and client list. Work restores the last page when you switch
 back. The sidebar appearance button switches between light and dark themes on
 this browser.
 
+### Work Planner
+
+Apply `supabase/migrations/20261207_work_planner.sql` after the existing
+workspace migrations and before deploying the planner. The migration adds
+planner storage and version-checked writes without changing existing tasks or
+Studio posts.
+
+Open **Tasks > Calendar** to plan personal and client work together. Use
+**Month**, **Week**, **3 days**, or **Day**, and filter by brand or entry type.
+Click a date to create an entry. **Task** opens the normal task form with the
+date, brand and your assignment filled in. Tasks appear by due date; the existing
+completion and 24-hour cleanup behavior applies. Shoots, meetings, events,
+and reminders stay on the planner until deleted. Reminders can be checked off
+individually by each assignee. They do not send notifications.
+
+**Studio > Work schedule** shows the same planner filtered to the Studio brand.
+It is also available from each client card. A social entry does not create a
+second Studio draft or publish anything; artwork and approvals still use the
+existing Studio tools. Admins see the full schedule. Other staff see only items
+assigned to them in planner views. Task visibility in the existing Work table
+and Board is unchanged.
+
+### Social Briefs and Client Proofs
+
+After the Work Planner migration, apply
+`supabase/migrations/20261207_social_deliverables.sql` before using this build
+against Supabase. Deploy the frontend with it: the older Studio form cannot
+create new content after the database starts requiring a Drive link.
+
+In either work calendar, **Social media post > Brief** creates one assigned Work
+task. Studio's **SM Calendar** shows it alongside brand tasks and content.
+Instagram grid shows a gray **In process** tile. Completing the brief opens the
+Studio form. Saving an uploaded cover and a Google Drive link completes the
+task and replaces the placeholder in one database transaction. The Studio
+post stays after normal completed-task cleanup. Direct **Post for approval**
+and **Final post** entries skip the task, and only a brand manager or admin
+can mark content final. Neither option publishes to Instagram.
+
+Choose **Export this grid as PDF** from the Instagram grid to download the PDF
+directly, without a print dialog. It includes every Post, Reel, and Carousel for the
+selected brand and month that has an uploaded cover and a Google Drive link,
+even if still in review. Unfinished briefs are skipped. Grid previews come
+first, followed by each post's cover, caption, and clickable Drive link in grid
+order. Make sure the client has access to the Drive files.
+
+### Calendar and Tasks refinement
+
+After Work Planner and Social Deliverables, apply
+`supabase/migrations/20261207_workspace_calendar_refinement.sql`.
+Personal reminder checklist items never send email.
+
+- **Tasks > Assigned to me** replaces My Work. Open **My reminders and
+  scheduled work** to see and check off your reminders or find your other
+  assigned calendar entries. Overview shows progress on today's tasks and your
+  reminders.
+- Pick a calendar color or leave the default for its type. The holiday layer
+  shows [India's 2026–27 central-government holidays](https://www.iirs.gov.in/holidaycalender)
+  and selected [UN observances](https://www.un.org/en/observances/list-days-weeks).
+  Switch to India only or hide the layer. Check the published dates before
+  relying on provisional holidays.
+- Repeating tasks appear ahead of time on the Work calendar. **Manage repeats**
+  in Tasks opens the template editor; **Settings > Planning history** keeps
+  the legacy monthly checklist available.
+- Full client records are available to admins and assigned staff. Shared tasks
+  still show brand labels. Business Goals and client finances remain admin-only.
+
+### Calendar Email Invitations
+
+In the Work calendar or a brand's Work Schedule, add a meeting, shoot, or event,
+set its time (IST), and expand **Add members**. Enter multiple addresses separated
+by commas, pick saved contacts for the selected brand, or choose to email
+assigned teammates. The full task form offers the same controls for open,
+one-time tasks. A task reminder is timed relative to 9:00 AM IST on its due date.
+
+Guests do not need accounts. Each gets a private email with the title and
+schedule, without the internal brief, references, dashboard link, or guest
+list. Add contact addresses in **Clients > Edit client > Contact emails**,
+or opt in to saving new addresses from an entry as an admin or assigned manager.
+An invitation is queued on save. Pick a reminder one day before, three hours
+before, or none. The one-day option falls back to three hours for short notice;
+if that time has also passed, only the invitation is queued. Rescheduling
+replaces pending emails; removing an entry stops pending delivery.
+
+Enable delivery in this order:
+
+1. After Calendar Refinement, run
+   `supabase/migrations/20261207_workspace_guest_invitations.sql`.
+2. Configure one sender: **Google Workspace** (see below) or **Resend**.
+   Edge Functions need the existing `REMINDER_CRON_SECRET`, even when
+   sending through Gmail. Create it if the worker is not configured.
+3. Deploy the updated `task-reminders` Edge Function with `--no-verify-jwt`.
+   It still authenticates the caller with the scheduler secret. If the
+   `bingeberry-reminder-worker` Cron job does not already exist, add the
+   two Vault values and run `supabase/schedule-reminder-worker.sql` as
+   described in **Enabling Reminder Email Delivery**. Do not make a second job.
+4. After deploying the frontend, add a test meeting using an inbox you control.
+   Confirm one invitation and the organizer's Reply-To. With the worker active
+   the first attempt runs on its next polling cycle. The local test suite uses
+   fake recipients and does not contact the live mail provider or Supabase.
+
+#### Use Your Google Workspace Mailbox
+
+Use the actual Google Workspace mailbox that owns the sender address (not a
+forwarding address or Google Group). This does not change DNS, Supabase Auth
+email, or existing internal task reminders. Only one mailbox is authorized,
+not the whole domain; the worker does not read that mailbox's messages.
+
+1. In an organization-owned Google Cloud project, [enable the Gmail API](https://developers.google.com/workspace/guides/enable-apis).
+   Under [Google Auth platform](https://developers.google.com/workspace/guides/configure-oauth-consent),
+   set the audience to **Internal** and allow `gmail.send` and
+   `userinfo.email` (used only to check the selected address). Create a
+   [Desktop app OAuth client](https://developers.google.com/workspace/guides/create-credentials)
+   and download its JSON outside the repository.
+2. From the repository, run:
+
+   ```sh
+   node scripts/authorize-invitation-gmail.mjs "/path/to/desktop-client.json" contact@bingeberry.com
+   ```
+
+   Open the Google URL printed by the script and approve it as that mailbox.
+   The script verifies the selected address and writes a private temporary
+   environment file. It does not print the refresh token. If Workspace blocks
+   consent, ask the Workspace admin to approve this internal app.
+3. Import the temporary file into the correct Supabase project:
+
+   ```sh
+   supabase secrets set --env-file "/path/printed/by/the/script/worker.env" --project-ref YOUR_PROJECT_REF
+   ```
+
+   Remove the temporary file after import. Never paste it or the OAuth JSON
+   into chat, commit it, or store it in a shared location. The file sets
+   `WORK_INVITES_PROVIDER=gmail`, `WORK_INVITES_FROM`, and
+   `WORK_INVITES_GMAIL_OAUTH`. No Resend key is needed for guest delivery.
+4. Complete the worker deployment and Cron steps above. The authorization
+   lasts until Google or an administrator revokes or expires the grant; if it
+   stops working, run the authorization again. Gmail does not offer the same
+   provider-side idempotency key as Resend. The worker uses its existing
+   database leases and a stable Message-ID, but an ambiguous delivery failure
+   followed by a retry can result in a duplicate.
+
+#### Use Resend Instead
+
+If already using Resend, [verify the sender's domain](https://resend.com/docs/dashboard/domains/introduction)
+and set `WORK_INVITES_PROVIDER=resend`, `WORK_INVITES_FROM` (for example
+`BingeBerry <contact@bingeberry.com>`), and `RESEND_API_KEY` in
+**Edge Functions > Secrets**. Leave the existing `REMINDER_FROM` unchanged.
+
 ### Using Idea Station
 
 Apply `supabase/migrations/20261123_idea_station.sql` after the existing client

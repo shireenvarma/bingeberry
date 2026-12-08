@@ -40,7 +40,7 @@
   .reminder-banner { align-items:flex-start;flex-wrap:wrap;padding:14px; }
   .rb-text { min-width:0;overflow-wrap:anywhere; }
   .reminder-banner .btn { margin-left:auto; }
-  .mobile-task-summary { display:flex!important;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;color:var(--muted);font-size:12px; }
+  .mobile-task-summary:not([hidden]) { display:flex!important;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;color:var(--muted);font-size:12px; }
   #filter-bar { display:none;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 10px; }
   #page-tasks.mobile-filters-open #filter-bar { display:grid; }
   .task-filter-field { max-width:none;min-width:0; }
@@ -55,6 +55,7 @@
   .task-view-toolbar { margin-bottom:14px; }
   .task-selection-tools:not([hidden]) { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:14px 0; }
   .task-selection-tools .btn { justify-content:center;min-width:0;padding:8px; }
+  .task-selection-tools [role="status"] { padding-left:4px;align-self:center; }
   #mobile-quick-add:not([hidden]) { display:inline-flex!important;margin-bottom:12px; }
   .task-wrap { overflow:visible;border:0;border-radius:0;background:none; }
   .task-table { display:block;min-width:0;width:100%; }
@@ -72,12 +73,14 @@
   .task-table .task-status-cell { grid-column:1/-1; }
   .task-table .t-name { max-width:none;width:100%;font-size:16px;line-height:1.5;min-height:44px; }
   .t-notes { max-width:none;white-space:normal; }
-  .task-select { font-size:11px;margin:0;gap:7px;min-height:44px; }
+  .task-checkbox-target { min-width:44px;min-height:44px; }
   .status,.priority-chip { font-size:12px;min-height:36px;max-width:100%;white-space:normal; }
   .status:not(.readonly),button.priority-chip { min-height:44px; }
   .due { font-size:12px; }
   .badge { max-width:100%;white-space:normal;overflow-wrap:anywhere; }
   .task-table tr.is-done td { opacity:.7; }
+  #main-task-body [data-selected] { background:var(--s2); }
+  #main-task-body [data-selected] td { background:none; }
   .task-table .empty-row { display:block; }
   .task-table .empty-row td { padding:20px;text-align:center; }
   .task-table .quick-add-row { display:none; }

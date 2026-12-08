@@ -2,6 +2,8 @@
 .idea/
 .oca/
 node_modules/
+supabase/.temp/
 .env
 .env.*
 !.env.example
+client_secret_*.json

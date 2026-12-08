@@ -17,6 +17,13 @@ import { bindTheme } from './navigation/theme.js';
 import { canReviewLogin, createPeopleDirectory } from './features/access/directory.js';
 import { loadAccountProfiles, removeWorkspaceAccount } from './features/access/repository.js';
 import { createClientFinanceEditor } from './features/finance/client-finances.js';
+import { createPlanner } from './features/planner/controller.js';
+import { createPlannerRepository } from './features/planner/repository.js';
+import { assignedWork } from './features/planner/assigned-work.js';
+import { calendarColor } from './features/planner/calendar-options.js';
+import { addSavedGuest, getWorkGuests, guestFields, hasGuests, parseGuestEmails, readGuestFields, showGuestContacts } from './features/planner/guest-invitations.js';
+import { createDeliverableDrawer } from './features/studio/deliverable-drawer.js';
+import { BRIEF_FEED_ORDER, FEED_FORMATS } from './features/studio/model.js';
 import { localDate, safeUrl, safeColor, inlineValue, fetchAll, restoreTimer } from './app-utils.js';
 
 const CONFIG = BINGEBERRY_CONFIG || {};
@@ -109,11 +116,13 @@ let CURRENT_USER = null;
 let currentPage = 'dashboard';
 let activeFilters = { client: 'All', type: 'All', status: 'All', assigned: 'All' };
 let activeTaskView = 'all';
+let taskAudience = 'all';
 let taskLayout = 'table';
 let taskLayoutOwner = null;
 let quickTaskDraft = { ownerId: null, fields: [] };
 const selectedTaskIds = new Set();
-let deletingTasks = false;
+let selectingTasks = false;
+let deletingTasks = null;
 let signupConfirmationEmail = '';
 let resendConfirmationAvailableAt = 0;
 let resendConfirmationTimer = null;
@@ -139,6 +148,14 @@ let mobileNavigation = null;
 let workspaceNavigation = null;
 let clientIdeas = null;
 let studio = null;
+let taskPlanner = null;
+let assignedWorkView = null;
+let todayReminderCache = null;
+let deliverableDrawer = null;
+let taskSocialFormat = '';
+let taskGuestSettings = null;
+let plannerRevision = 0;
+let plannerCursor = null;
 const workspaceLocation = createWorkspaceLocation(() => window.sessionStorage);
 const workspaceHistory = createWorkspaceHistory(window);
 let changingWorkspacePage = false;
@@ -158,6 +175,18 @@ function assigneeOptions(selected=[]) {
 function isInternalUser() { return isStaffRole(CURRENT_USER?.role); }
 function canManageClient(id) { return Boolean(isAdmin()||(CURRENT_USER?.role==='manager'&&CURRENT_USER.clients?.includes(id))); }
 
+async function refreshClientEmail(clientId) {
+  const actor=CURRENT_USER?.id,epoch=authEpoch;
+  try {
+    const {data,error}=await supabase.from('clients').select('email,updated_at').eq('id',clientId).maybeSingle();
+    if(error||!data||actor!==CURRENT_USER?.id||epoch!==authEpoch)return;
+    const brand=DB.clients.find(item=>item.id===clientId);
+    if(brand)Object.assign(brand,{email:data.email,updatedAt:data.updated_at});
+  } catch {
+    // The contacts were already saved. A workspace refresh can load them later.
+  }
+}
+
 function getClientIdeas() {
   clientIdeas ||= createIdeaStation({root:byId('idea-station-root'),repository:createIdeaRepository(supabase,ensureSession),
     getContext:()=>({userId:CURRENT_USER?.id,clients:visibleClients(),canManage:canManageClient}),
@@ -171,22 +200,80 @@ function getClientIdeas() {
 function getStudio() {
   studio ||= createStudio({root:byId('studio-root'),
     repository:createStudioRepository(supabase,ensureSession),
-    getContext:()=>({userId:CURRENT_USER?.id,clients:visibleClients(),canManage:canManageClient,
+    getContext:()=>({userId:CURRENT_USER?.id,clients:visibleClients(),canManage:canManageClient,revision:plannerRevision,assignedOnly:!isAdmin(),
       nameFor:id=>DB.users.find(user=>user.id===id)?.name}),
     onLocationChange:()=>{if(currentPage==='studio')rememberWorkspaceLocation();},
+    createSchedule:root=>buildPlanner(root,true),
+    getWork:(client,{first,last})=>DB.tasks.filter(task=>task.due>=first && task.due<=last
+      && taskMatchesClient(task,client) && (isAdmin() || taskAssignedTo(task,CURRENT_USER?.id))
+      && (!task.socialFormat || task.status!=='done')).map(task=>({
+        id:task.id,title:task.name,kind:task.socialFormat||'task',planned_on:task.due,status:task.status,calendar_color:task.calendarColor,
+        workTask:true,placeholder:Boolean(task.socialFormat),feed_order:BRIEF_FEED_ORDER,
+      })),
+    getLegacySocial:async (client,range,actor)=>{
+      if(!supabase)return [];
+      try {
+        return await createPlannerRepository(supabase,ensureSession).list(actor,{...range,client,kind:'social'});
+      } catch(error) {
+        if(['42P01','PGRST205'].includes(error?.code))return [];
+        throw error;
+      }
+    },
+    openWork:openTaskDetails,
   });
   return studio;
+}
+
+function buildPlanner(root,locked=false) {
+  return createPlanner({
+    root,locked,repository:createPlannerRepository(supabase,ensureSession),
+    getContext:()=>({actor:CURRENT_USER?.id,admin:isAdmin(),manager:CURRENT_USER?.role==='manager',mine:!locked&&taskAudience==='mine',
+      brandName:id=>id ? DB.clients.find(client=>client.id===id)?.name || 'Client' : 'Personal',
+      personName:id=>DB.users.find(user=>user.id===id)?.name || 'Former team member',
+      clients:visibleClients(),people:internalUsers().filter(user=>user.approved),revision:plannerRevision}),
+    getTasks:({first,last})=>DB.tasks.filter(task=>task.due>=first && task.due<=last).map(task=>({
+      id:task.id,title:task.name,date:task.due,status:task.status,priority:task.priority,socialFormat:task.socialFormat,
+      calendarColor:task.calendarColor || DB.recurring.find(template=>template.id===task.recurringTemplateId)?.calendarColor,
+      recurringTemplateId:task.recurringTemplateId,
+      clients:getClientIds(task),assignees:getAssignedIds(task),
+    })),
+    openTask:openTaskDetails,
+    getTemplates:()=>DB.recurring,
+    openSeries:id=>canEdit()?editRecurring(id):showToast('This task will become available on its scheduled date.','success'),
+    addTask:(clientId,date)=>openTaskModal(clientId,{calendarDate:date}),
+    addSocial:({clientId,date,stage,format})=>{
+      if(stage==='brief')openTaskModal(clientId,{calendarDate:date,socialFormat:format});
+      else openDeliverable({clientId,date,stage,format});
+    },
+    listContent:(actor,scope,admin)=>createStudioRepository(supabase,ensureSession).plannerEntries(actor,scope,admin),
+    openContent:entry=>{
+      if(showPage('studio',{clientId:entry.clientId,studio:{view:'calendar',month:entry.date.slice(0,7)}}))studio.openContent(entry.id);
+    },
+    getCursor:()=>plannerCursor,
+    setCursor:(date,view)=>{plannerCursor={date,view};},
+    onChanged:entry=>{
+      plannerRevision++;
+      if(entry?.guestChanges?.remember && entry.clientId)return refreshClientEmail(entry.clientId);
+    },
+  });
 }
 
 function clearInternalWorkspace() {
   clientIdeas?.dispose();clientIdeas=null;
   studio?.dispose();studio=null;
+  taskPlanner?.dispose();taskPlanner=null;
+  assignedWorkView?.dispose();assignedWorkView=null;
+  todayReminderCache=null;
+  deliverableDrawer?.dispose();deliverableDrawer=null;
+  taskSocialFormat='';
+  plannerCursor=null;
   lastWorkLocation={page:'dashboard'};
   financeEntries.clear();
   financeEditor?.reset();
   // A new session must not be blocked by the draft guards of a disposed editor.
   currentPage='dashboard';
   activeTaskView='all';
+  taskAudience='all';
   activeFilters={client:'All',type:'All',status:'All',assigned:'All'};
   byId('main-content').scrollTop=0;
   peopleDirectory?.reset();peopleDirectory=null;
@@ -198,8 +285,41 @@ function clearInternalWorkspace() {
   for(const id of ['topbar-name','topbar-avatar','topbar-role'])byId(id).textContent='';
   byId('nc-all').textContent='0';
   DB={users:[],clients:[],tasks:[],recurring:[],goals:[],checklist:{},checklistDef:{...DEFAULT_CHECKLIST_DEF},settings:{...EMPTY_SETTINGS}};
-  quickTaskDraft={ownerId:null,fields:[]};selectedTaskIds.clear();
+  quickTaskDraft={ownerId:null,fields:[]};
+  resetTaskSelection();
+  deletingTasks = null;
   Object.keys(documentVersions).forEach(key=>delete documentVersions[key]);
+}
+
+function openDeliverable({clientId,date,stage='approval',format,task}) {
+  const actor=CURRENT_USER?.id;
+  if(!actor || !visibleClients().some(client=>client.id===clientId)) {
+    showToast('You need access to this brand before delivering content.', 'error');return;
+  }
+  if(stage==='final' && !canManageClient(clientId)) {
+    showToast('Only an admin or assigned brand manager can mark content final.', 'error');return;
+  }
+  deliverableDrawer ||= createDeliverableDrawer({
+    document,
+    save:(request,post,file)=>createStudioRepository(supabase,ensureSession)
+      .save(request.clientId,request.actor,post,file,{stage:request.stage,task:request.task}),
+    onSaved:async (request,post)=>{
+      if(CURRENT_USER?.id!==request.actor)return;
+      try {
+        await loadWorkspace();
+        if(CURRENT_USER?.id!==request.actor)return;
+        renderAll();
+        if(currentPage==='studio')studio?.refreshContent(post.planned_on);
+        showToast(request.task?'Brief completed and submitted for review':'Content saved to Studio','success');
+      } catch(error) {
+        if(CURRENT_USER?.id===request.actor)showToast('Content saved. Refresh the workspace to see it.','success');
+      }
+    },
+  });
+  deliverableDrawer.open({actor,clientId,stage,task,post:{
+    id:task?.id||crypto.randomUUID(),version:0,title:task?.name.slice(0,140)||'',kind:format||'post',
+    planned_on:date,caption:'',drive_url:'',
+  }});
 }
 
 function syncWorkspaceNavigation() {
@@ -216,7 +336,7 @@ function openTaskView(view) {
   if(!Object.hasOwn(TASK_VIEWS,view))return;
   if(currentPage==='client-ideas'&&!clientIdeas?.canLeave())return;
   activeFilters={client:'All',type:'All',status:'All',assigned:'All'};
-  showPage('tasks',{taskView:view});
+  showPage('tasks',{taskView:view,audience:taskAudience});
 }
 
 function taskDetailContext(task) {
@@ -239,6 +359,10 @@ function openTaskDetails(id, source) {
     onSave: async (snapshot, patch) => {
       try {
         if (!CURRENT_USER || !canManageTask(snapshot)) throw new Error('You no longer have permission to edit this task.');
+        if(snapshot.socialFormat && patch.status==='done' && snapshot.status!=='done') {
+          openDeliverable({clientId:getPrimaryClientId(snapshot),date:snapshot.due,format:snapshot.socialFormat,task:snapshot});
+          return {error:'Submit the finished content to complete this brief.'};
+        }
         const actorId = CURRENT_USER.id;
         const session = await ensureSession();
         if (session.user.id !== actorId || CURRENT_USER?.id !== actorId) throw new Error('Your account changed. Reopen the task before saving.');
@@ -249,6 +373,7 @@ function openTaskDetails(id, source) {
         if (CURRENT_USER?.id !== actorId) return { error: 'Your account changed. Reopen the task to see the saved changes.' };
         const updated = mapTaskFromRow(data[0]);
         DB.tasks = DB.tasks.map((item) => item.id === updated.id ? updated : item);
+        plannerRevision++;
         const scrollTop = byId('main-content').scrollTop;
         renderAll();
         byId('main-content').scrollTop = scrollTop;
@@ -807,6 +932,8 @@ function mapTaskFromRow(row) {
     priority: row.priority,
     slot: row.slot || 'any',
     status: row.status,
+    socialFormat: row.social_format || '',
+    calendarColor: calendarColor(row.calendar_color),
     assigned: assignedIds[0] || row.assigned_user_id || '',
     assignedIds,
     refs: row.refs || '',
@@ -932,13 +1059,16 @@ async function loadWorkspace() {
   refreshToday();
   const loadingSession = await ensureSession();
   const docKeys = Object.values(DOC_KEYS).filter(key=>key!==DOC_KEYS.goals || isAdmin());
-  const [profilesRes, assignmentsRes, clientsRes, tasksRes, docsRes, finances] = await Promise.all([
+  const labelRequest = isAdmin()?[]:fetchAll(()=>supabase.rpc('client_work_labels').order('id'))
+    .then(result=>result.data).catch(error=>{if(error.code==='PGRST202')return [];throw error;});
+  const [profilesRes, assignmentsRes, clientsRes, tasksRes, docsRes, finances, clientLabels] = await Promise.all([
     loadAccountProfiles(supabase),
     fetchAll(() => supabase.from('client_assignments').select('user_id,client_id').order('user_id').order('client_id')),
     fetchAll(() => supabase.from('clients').select('id,name,type,billing_model,industry,category,color,brief,guidelines,strat_day,drive,contact,email,project_start_date,project_end_date,timeline,sort_order,updated_at').order('id')),
     fetchAll(() => supabase.from('tasks').select('*').order('id')),
     fetchAll(() => supabase.from('workspace_documents').select('key,value,updated_at').in('key',docKeys).order('key')),
     isAdmin() ? fetchAll(() => supabase.rpc('client_finances').order('id')) : { data: [] },
+    labelRequest,
   ]);
 
   if (profilesRes.error) throw profilesRes.error;
@@ -979,7 +1109,8 @@ async function loadWorkspace() {
   }));
 
   financeEntries = new Map(ownProfile.role === 'admin' ? finances.data.map(({id,...amounts})=>[id,amounts]) : []);
-  DB.clients = (clientsRes.data || []).map((client) => ({
+  const privateIds=new Set(clientsRes.data.map(client=>client.id));
+  DB.clients = [...clientsRes.data,...clientLabels.filter(client=>!privateIds.has(client.id))].map((client) => ({
     id: client.id,
     name: client.name,
     type: client.type,
@@ -1021,6 +1152,7 @@ async function loadWorkspace() {
 
   if (ownProfile.role === 'admin') syncRevenueGoal();
   CURRENT_USER = DB.users.find((user) => user.id === CURRENT_USER?.id) || CURRENT_USER;
+  plannerRevision++;
 }
 
 async function hydrateFromSession(authUser) {
@@ -1078,7 +1210,6 @@ function showApp() {
 function showAuthScreen() {
   mobileNavigation?.close(false);
   taskDetails?.close(true);
-  selectedTaskIds.clear();
   authEpoch++;
   if (timerOwnerId) {
     persistFocusTimer();
@@ -1087,7 +1218,6 @@ function showAuthScreen() {
     focusTimerState = { mode:'focus',running:false,endsAt:0,remainingMs:50*60*1000,intervalId:null };
     byId('focus-floating-window')?.remove();
   }
-  selectedTaskIds.clear();
   CURRENT_USER = null;
   clearInternalWorkspace();
   byId('app').classList.remove('active');
@@ -1441,14 +1571,14 @@ const PAGE_TITLES = {
 const knownPage = page => typeof page === 'string' && Object.hasOwn(PAGE_TITLES,page);
 const taskViewOrDefault = view => typeof view === 'string' && Object.hasOwn(TASK_VIEWS,view) ? view : 'all';
 
-function workLocation(page, {taskView,clientId} = {}) {
-  if (page==='tasks') return {page,taskView:taskViewOrDefault(taskView)};
+function workLocation(page, {taskView,clientId,audience} = {}) {
+  if (page==='tasks') return {page,taskView:taskViewOrDefault(taskView),...(audience==='mine'?{audience}: {})};
   if (page==='client-ideas') return {page,clientId:typeof clientId==='string'?clientId:''};
   return {page};
 }
 
 function currentWorkLocation() {
-  return workLocation(currentPage,{taskView:activeTaskView,clientId:clientIdeas?.clientId});
+  return workLocation(currentPage,{taskView:activeTaskView,clientId:clientIdeas?.clientId,audience:taskAudience});
 }
 
 function rememberWorkspaceLocation(mode = 'replace') {
@@ -1464,10 +1594,13 @@ const defaultWorkspacePage = () => CURRENT_USER?.role==='team' ? 'mywork' : 'das
 
 function showPage(page, options = {}) {
   if(!isInternalUser()||!knownPage(page))return false;
+  if(page!==currentPage && deliverableDrawer && !deliverableDrawer.canLeave())return false;
   if ((page === 'goals' && !canViewGoals()) || (page === 'dashboard' && CURRENT_USER?.role === 'team')) {
     page = defaultWorkspacePage();
   }
+  if(page==='mywork') {page='tasks';options={...options,taskView:'all',audience:'mine'};}
   if(currentPage==='client-ideas'&&(page!=='client-ideas'||(options.clientId&&options.clientId!==clientIdeas?.clientId))&&!clientIdeas?.canLeave())return false;
+  if(currentPage==='tasks' && page!=='tasks' && getTaskLayout()==='calendar' && taskPlanner && !taskPlanner.canLeave())return false;
   if (currentPage==='studio' && studio && (page!=='studio' ||
       (options.clientId && options.clientId!==studio.location.clientId) ||
       (options.studio && JSON.stringify(options.studio)!==JSON.stringify(studio.location))) && !studio.canLeave()) return false;
@@ -1478,6 +1611,8 @@ function showPage(page, options = {}) {
   document.querySelectorAll('.nav-item').forEach((el) => el.classList.remove('active'));
 
   const previous = currentPage;
+  if (previous === 'tasks' && (page !== 'tasks' || taskViewOrDefault(options.taskView)!==activeTaskView ||
+      (options.audience==='mine'?'mine':'all')!==taskAudience)) resetTaskSelection();
   const enteringIdeas = page === 'client-ideas' && currentPage !== page;
   const enteringStudio = page === 'studio' && currentPage !== page;
   if(enteringStudio || (page==='studio' && options.work)) {
@@ -1485,7 +1620,10 @@ function showPage(page, options = {}) {
     lastWorkLocation=knownPage(work?.page) && work.page!=='studio' ? workLocation(work.page,work) : currentWorkLocation();
   }
   currentPage = page;
-  if(page==='tasks')activeTaskView=taskViewOrDefault(options.taskView);
+  if(page==='tasks'){
+    activeTaskView=taskViewOrDefault(options.taskView);
+    taskAudience=options.audience==='mine'?'mine':'all';
+  }
   const el = byId(`page-${page}`);
   if (el) el.classList.add('active');
   byId('topbar-title').textContent = PAGE_TITLES[page] || 'Dashboard';
@@ -1534,7 +1672,7 @@ function updateTasksPageTitle() {
           ? `${getUser(activeFilters.assigned).name} Tasks`
           : activeFilters.status === 'overdue'
             ? 'Overdue'
-            : 'All Tasks';
+            : taskAudience==='mine'?'Assigned to me':'All Tasks';
 }
 
 function renderFilterBar() {
@@ -1614,7 +1752,8 @@ function quickAddTaskRow() {
 }
 
 function getTasksPageTasks() {
-  let tasks = visibleTasks().filter(task=>matchesTaskView(task,activeTaskView,todayStr));
+  let tasks = visibleTasks().filter(task=>matchesTaskView(task,activeTaskView,todayStr) &&
+    (taskAudience!=='mine' || taskAssignedTo(task,CURRENT_USER?.id)));
   if (activeFilters.client !== 'All') tasks = tasks.filter((task) => taskMatchesClient(task, activeFilters.client));
   if (activeFilters.type !== 'All') tasks = tasks.filter((task) => task.type === activeFilters.type);
   if (activeFilters.status === 'overdue') tasks = tasks.filter((task) => task.status !== 'done' && daysFrom(task.due) < 0);
@@ -1670,12 +1809,15 @@ function taskRow(task, cols = 'full', editable = true, options = {}) {
   const user = getUser(assigneeIds[0]);
   const clientNames = getTaskClientNames(task);
   const assigneeNames = getTaskAssigneeNames(task);
-  const canManage = editable && canManageTask(task);
+  const selecting = options.selecting === true;
+  const canManage = editable && !selecting && canManageTask(task);
   const canEditDetails = editable && canEditTaskDetails(task) && canManage;
   const editBtn = canEditDetails ? `<button class="btn btn-ghost btn-sm btn-icon" onclick="editTask('${inlineValue(task.id)}')" title="Edit">✏️</button>` : '';
-  const delBtn = editable && canDeleteTask(task) ? `<button class="btn btn-danger btn-sm btn-icon" onclick="deleteTask('${inlineValue(task.id)}')" title="Delete">×</button>` : '';
-  const selectTask = options.viewKey === 'tasks' && canDeleteTask(task)
-    ? `<label class="task-select"><input type="checkbox" aria-label="Select task for deletion" ${selectedTaskIds.has(task.id) ? 'checked' : ''} onchange="selectTaskForDeletion('${inlineValue(task.id)}',this.checked)"> Select</label>` : '';
+  const delBtn = editable && !selecting && canDeleteTask(task) ? `<button class="btn btn-danger btn-sm btn-icon" onclick="deleteTask('${inlineValue(task.id)}')" title="Delete">×</button>` : '';
+  const selected = selecting && selectedTaskIds.has(task.id);
+  const checkbox = selecting
+    ? canDeleteTask(task) ? `<input type="checkbox" class="task-selection-checkbox" aria-label="Select ${escapeTaskText(task.name)}" ${selected ? 'checked' : ''} onchange="selectTaskForDeletion('${inlineValue(task.id)}',this.checked)">` : ''
+    : `<input type="checkbox" class="ck" aria-label="${isDone ? (task.socialFormat?'Delivered':'Reopen') : 'Complete'} ${escapeTaskText(task.name)}" ${isDone ? 'checked' : ''} ${canManage && !(isDone && task.socialFormat) ? '' : 'disabled'} onchange="toggleDone('${inlineValue(task.id)}')">`;
   const canReorder = Boolean(
     options.viewKey
     && getTaskViewSort(options.viewKey) === 'manual'
@@ -1711,8 +1853,8 @@ function taskRow(task, cols = 'full', editable = true, options = {}) {
     </tr>`;
   }
 
-  return `<tr class="${isDone ? 'is-done' : ''}" id="tr-${inlineValue(task.id)}" data-task-id="${inlineValue(task.id)}" draggable="${canReorder}">
-    <td>${selectTask}<input type="checkbox" class="ck" aria-label="Mark task complete" ${isDone ? 'checked' : ''} ${canManage ? '' : 'disabled'} onchange="toggleDone('${inlineValue(task.id)}')"></td>
+  return `<tr class="${isDone ? 'is-done' : ''}" id="tr-${inlineValue(task.id)}" data-task-id="${inlineValue(task.id)}" draggable="${canReorder}"${selected ? ' data-selected' : ''}>
+    <td>${checkbox ? `<label class="task-checkbox-target">${checkbox}</label>` : ''}</td>
     <td>${taskBriefContent(task)}${refsHtml}${slotMeta}</td>
     <td><span style="font-size:12px;color:${safeColor(primaryClient.color)};font-weight:600">${escapeTaskText(clientNames)}</span></td>
     <td><span class="badge ${typeClass(task.type)}">${escapeTaskText(task.type)}</span></td>
@@ -1761,6 +1903,7 @@ function updateBadges() {
 
 function renderDashboard() {
   const scopedTasks = visibleTasks();
+  renderTodayProgress(scopedTasks);
   const active = scopedTasks.filter((task) => task.status !== 'done');
   const overdue = active.filter((task) => daysFrom(task.due) < 0).sort((a, b) => compareTaskDates(a.due, b.due));
   const week = active.filter((task) => {
@@ -1790,18 +1933,78 @@ function renderDashboard() {
   renderTeamUpdates();
 }
 
+function renderTodayProgress(tasks) {
+  const actor=CURRENT_USER?.id, today=todayStr;
+  const key=JSON.stringify([actor,today,plannerRevision]);
+  const due=tasks.filter(task=>task.due===today);
+  const cached=todayReminderCache?.key===key?todayReminderCache:null;
+  const reminders=cached?.rows||[];
+  const completed=due.filter(task=>task.status==='done').length + reminders.filter(item=>item.checked).length;
+  const total=due.length+reminders.length;
+  byId('work-today').innerHTML=`<strong>Today's progress</strong><progress aria-label="Today's task and reminder progress" value="${completed}" max="${total||1}"></progress>
+    <small>${completed} done &middot; ${total-completed} remaining${reminders.length?' (tasks and your reminders)':' (tasks)'}</small>`;
+  if(!actor || !supabase || cached)return;
+  const request={key,rows:[]};todayReminderCache=request;
+  void createPlannerRepository(supabase,ensureSession).list(actor,{first:today,last:today,kind:'reminder',mine:true})
+    .then(rows=>{if(todayReminderCache===request && CURRENT_USER?.id===actor){
+      request.rows=rows;
+      if(currentPage==='dashboard')renderTodayProgress(visibleTasks());
+    }}).catch(()=>{});
+}
+
+function renderAssignedCalendarWork(calendar) {
+  const root=byId('assigned-calendar-work');
+  root.hidden=calendar;
+  if(calendar || !supabase)return;
+  if(!assignedWorkView) {
+    if(taskAudience==='mine')root.open=true;
+    const repo=createPlannerRepository(supabase,ensureSession);
+    const studioRepo=createStudioRepository(supabase,ensureSession);
+    assignedWorkView=assignedWork({
+      root,getContext:()=>({actor:CURRENT_USER?.id,revision:plannerRevision,today:todayStr,
+        brandName:id=>id?getClient(id).name:'Personal'}),
+      load:async actor=>{
+        const [entries,posts]=await Promise.all([repo.list(actor,{mine:true}),studioRepo.plannerEntries(actor,{},false)]);
+        return [...entries,...posts];
+      },
+      check:repo.setChecked,
+      open:item=>{
+        if(item.content){if(showPage('studio',{clientId:item.clientId,studio:{view:'calendar',month:item.date.slice(0,7)}}))studio.openContent(item.id);}
+        else {setTaskLayout('calendar');taskPlanner?.openEntry(item);}
+      },
+      onChange:()=>{plannerRevision++;},
+    });
+  }
+  void assignedWorkView.refresh();
+}
+
+function setTaskAudience(audience) {
+  if(!['mine','all'].includes(audience) || currentPage!=='tasks' || taskAudience===audience)return;
+  if(getTaskLayout()==='calendar' && taskPlanner && !taskPlanner.canLeave())return;
+  taskAudience=audience;resetTaskSelection();
+  if(audience==='mine'){
+    activeFilters.assigned='All';
+    byId('assigned-calendar-work').open=true;
+  }
+  renderTasksPage();renderFilterBar();rememberWorkspaceLocation('push');
+}
+
 function getTaskLayout() {
   if (taskLayoutOwner !== CURRENT_USER?.id) {
     taskLayoutOwner = CURRENT_USER?.id;
     taskLayout = 'table';
-    try { taskLayout = localStorage.getItem(`bb-task-layout-${taskLayoutOwner}`) === 'board' ? 'board' : 'table'; } catch { /* Keep the in-memory preference when storage is blocked. */ }
+    try {
+      const saved=localStorage.getItem(`bb-task-layout-${taskLayoutOwner}`);
+      if (['table','board','calendar'].includes(saved)) taskLayout=saved;
+    } catch { /* Keep the in-memory preference when storage is blocked. */ }
   }
   return taskLayout;
 }
 
 function setTaskLayout(layout) {
-  if (!['table', 'board'].includes(layout)) return;
-  getTaskLayout();
+  if (!['table', 'board', 'calendar'].includes(layout)) return;
+  if (getTaskLayout()==='calendar' && layout!=='calendar' && taskPlanner && !taskPlanner.canLeave())return;
+  if (layout !== 'table') resetTaskSelection();
   taskLayout = layout;
   try { localStorage.setItem(`bb-task-layout-${CURRENT_USER?.id}`, layout); } catch { /* Storage may be unavailable in private browsing. */ }
   renderTasksPage();
@@ -1814,21 +2017,36 @@ function renderTasksPage() {
   const draft = [...document.querySelectorAll('#main-task-body [id^="qa-"]')].map((input) => [input.id, input.value]);
   if (quickTaskDraft.ownerId !== CURRENT_USER?.id) quickTaskDraft = { ownerId: CURRENT_USER?.id, fields: [] };
   else if (draft.length) quickTaskDraft.fields = draft;
+  const layout=getTaskLayout(), calendar=layout==='calendar', board=layout==='board';
+  byId('tasks-mine').setAttribute('aria-pressed',String(taskAudience==='mine'));
+  byId('tasks-everyone').setAttribute('aria-pressed',String(taskAudience==='all'));
+  byId('tasks-repeat-settings').hidden=!canEdit();
+  renderAssignedCalendarWork(calendar);
+  byId('task-table-view').hidden = layout!=='table';
+  byId('task-calendar').hidden = !calendar;
+  byId('task-board').hidden = !board;
+  byId('mobile-board-hint').hidden = !board;
+  byId('tasks-add-task').hidden = calendar;
+  byId('task-scope').parentElement.hidden = calendar;
+  for (const id of ['filter-bar','mobile-task-summary','tasks-tools','task-view-note']) byId(id).hidden=calendar;
+  for (const name of ['table','board','calendar']) byId(`task-view-${name}`).setAttribute('aria-pressed',String(layout===name));
+  if(calendar) {
+    byId('tasks-page-title').textContent='Tasks calendar';
+    taskPlanner ||= buildPlanner(byId('task-calendar'));
+    taskPlanner.show();
+    return;
+  }
   renderTaskTools('tasks', 'tasks-tools');
   const tasks = sortTasksForView(getTasksPageTasks(), 'tasks', true);
   const eligible = new Set(tasks.filter(canDeleteTask).map((task) => task.id));
+  if (board || !eligible.size) resetTaskSelection();
   for (const id of selectedTaskIds) if (!eligible.has(id)) selectedTaskIds.delete(id);
-  fillTable('main-task-body', tasks, 'full', { viewKey: 'tasks', lockDoneOrder: true, quickAdd: true });
+  fillTable('main-task-body', tasks, 'full', { viewKey: 'tasks', lockDoneOrder: true, quickAdd: !selectingTasks, selecting:selectingTasks });
   quickTaskDraft.fields.forEach(([id, value]) => { if (byId(id)) byId(id).value = value; });
   enableTaskDragAndDrop('main-task-body', 'tasks');
-  renderTaskSelection();
-  const board = getTaskLayout() === 'board';
-  byId('task-table-view').hidden = board;
-  byId('task-board').hidden = !board;
-  byId('mobile-board-hint').hidden = !board;
-  byId('mobile-quick-add').hidden = !canQuickAddTask();
-  byId('task-view-table').setAttribute('aria-pressed', String(!board));
-  byId('task-view-board').setAttribute('aria-pressed', String(board));
+  byId('task-checkbox-heading').setAttribute('aria-label', selectingTasks ? 'Select tasks' : 'Completion');
+  renderTaskSelection(eligible.size);
+  byId('mobile-quick-add').hidden = selectingTasks || !canQuickAddTask();
   byId('task-view-note').textContent = 'Completed tasks are permanently deleted after 24 hours by the hourly cleanup job.' + (board ? ' Open a person to see their tasks. Drag between statuses within a lane or use Move to.' : '');
   if (board) renderTaskBoard(byId('task-board'), {
     tasks, canMove: canManageTask, isPending: (task) => pendingSaves.has(task.id),
@@ -1863,49 +2081,100 @@ async function moveBoardTask(id, status) {
   byId('task-board-message').textContent = saved ? `${task.name} moved to ${label}` : `${task.name} was not moved. Please retry or refresh the workspace.`;
 }
 
-function renderTaskSelection() {
-  const wrap = byId('task-selection-tools');
-  const eligible = getTasksPageTasks().filter(canDeleteTask);
-  wrap.hidden = !eligible.length;
-  wrap.innerHTML = `<button class="btn btn-ghost btn-sm" onclick="selectAllTasksForDeletion()">Select all visible</button><span>${selectedTaskIds.size} selected</span><button class="btn btn-ghost btn-sm" onclick="clearTaskSelection()">Clear</button><button class="btn btn-danger btn-sm" ${!selectedTaskIds.size || deletingTasks ? 'disabled' : ''} onclick="deleteSelectedTasks()">${deletingTasks ? 'Deleting...' : 'Delete selected'}</button>`;
+const deletableVisibleTasks = () => getTasksPageTasks().filter(canDeleteTask);
+
+function resetTaskSelection() {
+  selectedTaskIds.clear();
+  selectingTasks = false;
+}
+
+function setTaskSelectionMode(active) {
+  if (deletingTasks || currentPage !== 'tasks' || getTaskLayout() !== 'table') return;
+  if (active && !deletableVisibleTasks().length) return;
+  resetTaskSelection();
+  selectingTasks = active;
+  renderTasksPage();
+  const button = byId(active ? 'select-all-tasks' : 'start-task-selection');
+  (button.hidden ? byId('task-view-table') : button).focus({preventScroll:true});
+}
+
+function renderTaskSelection(eligibleCount = deletableVisibleTasks().length) {
+  const start = byId('start-task-selection');
+  start.hidden = selectingTasks || !eligibleCount || getTaskLayout() !== 'table';
+  start.disabled = Boolean(deletingTasks);
+  byId('task-selection-tools').hidden = !selectingTasks;
+  if (!selectingTasks) return;
+
+  const count = selectedTaskIds.size;
+  const announcement = byId('task-selection-count');
+  if (announcement.textContent !== `${count} selected`) announcement.textContent = `${count} selected`;
+  const all = byId('select-all-tasks');
+  all.textContent = count === eligibleCount ? 'Clear selection' : 'Select all visible';
+  all.disabled = Boolean(deletingTasks);
+  byId('cancel-task-selection').disabled = Boolean(deletingTasks);
+  const remove = byId('delete-selected-tasks');
+  remove.disabled = !count || Boolean(deletingTasks);
+  remove.textContent = deletingTasks ? 'Deleting...' : 'Delete selected';
+
+  byId('main-task-body').querySelectorAll('.task-selection-checkbox').forEach(input=>{
+    const row = input.closest('tr');
+    input.checked = selectedTaskIds.has(row.dataset.taskId);
+    input.disabled = Boolean(deletingTasks);
+    row.toggleAttribute('data-selected',input.checked);
+  });
 }
 
 function selectTaskForDeletion(id, selected) {
-  if (!canDeleteTask(DB.tasks.find((task) => task.id === id))) return;
+  if (!selectingTasks || deletingTasks || !deletableVisibleTasks().some(task=>task.id===id)) return;
   if (selected) selectedTaskIds.add(id);
   else selectedTaskIds.delete(id);
   renderTaskSelection();
 }
 
-function selectAllTasksForDeletion() {
-  getTasksPageTasks().filter(canDeleteTask).forEach((task) => selectedTaskIds.add(task.id));
-  renderTasksPage();
-}
-
-function clearTaskSelection() {
+function toggleSelectAllTasks() {
+  if (!selectingTasks || deletingTasks) return;
+  const eligible = deletableVisibleTasks();
+  const allSelected = eligible.length === selectedTaskIds.size;
   selectedTaskIds.clear();
-  renderTasksPage();
+  if (!allSelected) eligible.forEach(task=>selectedTaskIds.add(task.id));
+  renderTaskSelection(eligible.length);
 }
 
 async function deleteSelectedTasks() {
-  const ids = [...selectedTaskIds].filter((id) => canDeleteTask(DB.tasks.find((task) => task.id === id)));
-  if (!ids.length || deletingTasks) return;
-  if (!confirm(`Permanently delete ${ids.length} selected task(s)?`)) return;
-  deletingTasks = true;
+  if (!selectingTasks || deletingTasks) return;
+  const ids = deletableVisibleTasks().map(task=>task.id).filter(id=>selectedTaskIds.has(id));
+  if (!ids.length || !confirm(`Permanently delete ${ids.length} selected ${ids.length === 1 ? 'task' : 'tasks'}?`)) return;
+  const actor = CURRENT_USER.id, epoch = authEpoch;
+  const sameAccount = () => CURRENT_USER?.id === actor && authEpoch === epoch;
+  const operation = {};
+  deletingTasks = operation;
   renderTaskSelection();
+  let deletedCount = 0;
   try {
-    await ensureSession();
+    const session = await ensureSession();
+    if (!sameAccount() || session.user.id!==actor) return;
     const { data, error } = await supabase.from('tasks').delete().in('id', ids).select('id');
+    if (!sameAccount()) return;
     if (error) throw error;
-    selectedTaskIds.clear();
-    await loadWorkspace();
+    const deleted = new Set(data.map(task=>task.id));
+    deletedCount = deleted.size;
+    if (deletedCount === ids.length) resetTaskSelection();
+    else deleted.forEach(id=>selectedTaskIds.delete(id));
+    DB.tasks = DB.tasks.filter(task=>!deleted.has(task.id));
     renderAll();
-    showToast(`${data.length} task(s) deleted`, 'success');
+    await loadWorkspace();
+    if (!sameAccount()) return;
+    renderAll();
+    if (deletedCount !== ids.length) showToast(`${deletedCount} of ${ids.length} tasks deleted. Some tasks were no longer available to delete.`, 'error');
+    else showToast(`${deletedCount} ${deletedCount === 1 ? 'task' : 'tasks'} deleted`, 'success');
   } catch (error) {
-    showToast(error.message || 'Unable to delete selected tasks', 'error');
+    if (sameAccount()) showToast(deletedCount ? `${deletedCount} of ${ids.length} tasks deleted. Refresh to check the current list.`
+      : error.message || 'Unable to delete selected tasks', 'error');
   } finally {
-    deletingTasks = false;
-    renderTaskSelection();
+    if (deletingTasks === operation) {
+      deletingTasks = null;
+      if (sameAccount()) renderTaskSelection();
+    }
   }
 }
 
@@ -2052,6 +2321,7 @@ function renderClients() {
         <div class="client-card-actions">${moveUpBtn}${moveDownBtn}${addTaskBtn}${editBtn}</div>
       </div>
       <div class="client-card-body">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="showPage('studio',{clientId:'${inlineValue(client.id)}',studio:{view:'schedule'}})">Work schedule</button>
         <button class="btn btn-ghost btn-sm" type="button" onclick="showPage('client-ideas',{clientId:'${inlineValue(client.id)}'})">Idea Station</button>
         ${client.brief ? `<div class="client-detail-row"><span class="client-detail-label">Brief</span><span class="client-detail-val" style="font-size:12px;color:var(--muted)">${escapeTaskText(client.brief.substring(0, 80))}${client.brief.length > 80 ? '…' : ''}</span></div>` : ''}
         ${!isProjectType(client.type, client.billingModel) ? `<div class="client-detail-row"><span class="client-detail-label">Strategy due</span><span class="client-detail-val">Day ${client.stratDay || '—'} of month</span></div>` : ''}
@@ -2308,15 +2578,15 @@ function updateClientFormVisibility() {
   if (projectFields) projectFields.style.display = project ? '' : 'none';
 }
 
-function populateTaskModal(selectedClientId = '') {
+function populateTaskModal(selectedClientId = '', {calendarDate} = {}) {
   const clients = isAdmin() || CURRENT_USER?.role === 'manager' ? DB.clients : visibleClients();
-  const defaultClientIds = selectedClientId ? [selectedClientId] : activeFilters.client !== 'All' ? [activeFilters.client] : clients[0] ? [clients[0].id] : [];
+  const defaultClientIds = selectedClientId ? [selectedClientId] : calendarDate ? [] : activeFilters.client !== 'All' ? [activeFilters.client] : clients[0] ? [clients[0].id] : [];
   renderCheckboxList('t-client-list', clients.map((client) => ({ id: client.id, label: client.name })), defaultClientIds);
-  renderCheckboxList('t-assigned-list', internalUsers().map((user) => ({ id: user.id, label: user.name })), CURRENT_USER?.role === 'team' ? [CURRENT_USER.id] : []);
+  renderCheckboxList('t-assigned-list', internalUsers().map((user) => ({ id: user.id, label: user.name })), calendarDate || CURRENT_USER?.role === 'team' ? [CURRENT_USER.id] : []);
   if (CURRENT_USER?.role === 'team') {
     renderCheckboxList('t-assigned-list', internalUsers().map((user) => ({ id: user.id, label: user.name })), [CURRENT_USER.id], true);
   }
-  byId('t-type').value = getClient(defaultClientIds[0]).type || 'Retainer';
+  byId('t-type').value = getClient(defaultClientIds[0]).type || (calendarDate?'Personal':'Retainer');
   byId('task-reminders-list').innerHTML = '';
   taskReminderCount = 0;
   addReminderRow();
@@ -2331,7 +2601,40 @@ function closeModal(id) {
   byId(id).classList.remove('open');
 }
 
-function openTaskModal(selectedClientId = '') {
+function setupTaskGuestFields(id) {
+  const root=byId('t-guests'),brands=byId('t-client-list'),actor=CURRENT_USER?.id;
+  taskGuestSettings=null;
+  const syncContacts=()=>{
+    const selected=getCheckedValues('t-client-list');
+    const brand=selected.length===1?visibleClients().find(client=>client.id===selected[0]):null;
+    showGuestContacts(root.firstElementChild,brand,Boolean(brand&&canManageClient(brand.id)));
+  };
+  function paint(settings) {
+    root.innerHTML=guestFields(settings||undefined);
+    root.dataset.state='ready';
+    syncContacts();
+  }
+  brands.onchange=syncContacts;
+  root.onclick=event=>{
+    if(event.target.closest('[data-use-guest-contact]'))addSavedGuest(root.firstElementChild);
+  };
+  if(!id||!supabase){paint();return;}
+  root.dataset.state='loading';
+  root.innerHTML='<p class="planner-context" role="status">Loading guest email settings...</p>';
+  const pending=root.firstElementChild;
+  brands.onchange=()=>{if(root.dataset.state==='ready')syncContacts();};
+  void getWorkGuests(supabase,'task',id).then(settings=>{
+    if(root.firstElementChild!==pending||!root.isConnected||CURRENT_USER?.id!==actor)return;
+    taskGuestSettings=settings;
+    paint(settings);
+  }).catch(()=>{
+    if(root.firstElementChild!==pending||!root.isConnected||CURRENT_USER?.id!==actor)return;
+    root.dataset.state='unavailable';
+    root.innerHTML='<p class="planner-context">Could not load guest settings. You can save the task without changing its recipients, or reopen it to try again.</p>';
+  });
+}
+
+function openTaskModal(selectedClientId = '', {calendarDate,socialFormat=''} = {}) {
   refreshToday();
   newTaskId = crypto.randomUUID();
   taskEditVersion = null;
@@ -2339,19 +2642,33 @@ function openTaskModal(selectedClientId = '') {
     showToast('Sign in to create tasks.', 'error');
     return;
   }
-  populateTaskModal(selectedClientId);
+  populateTaskModal(selectedClientId,{calendarDate});
   byId('edit-task-id').value = '';
   byId('task-modal-title').textContent = 'Add Task';
   byId('t-name').value = '';
   byId('t-brief').value = '';
   byId('t-start').value = '';
-  byId('t-due').value = todayStr;
+  byId('t-due').value = calendarDate || todayStr;
   byId('t-priority').value = 'Medium';
+  byId('t-calendar-color').value = '';
   byId('t-slot').value = 'any';
   byId('t-status').value = 'todo';
   byId('t-refs').value = '';
   byId('t-repeat-type').value = 'none';
+  setSocialTaskForm(socialFormat,{lockBrand:true});
+  setupTaskGuestFields();
   openModal('task-modal');
+}
+
+function setSocialTaskForm(format,{lockBrand=false}={}) {
+  taskSocialFormat=Object.hasOwn(FEED_FORMATS,format)?format:'';
+  const brief=Boolean(taskSocialFormat);
+  const hint=byId('t-social-hint');
+  hint.hidden=!brief;
+  hint.textContent=brief?`${FEED_FORMATS[taskSocialFormat]} brief. Complete it from Work to submit the cover and Drive link.`:'';
+  byId('t-repeat-type').disabled=brief;
+  byId('t-status').querySelector('[value="done"]').disabled=brief;
+  if(brief && lockBrand)byId('t-client-list').querySelectorAll('input').forEach(input=>{input.disabled=true;});
 }
 
 function editTask(id) {
@@ -2372,6 +2689,7 @@ function editTask(id) {
   byId('t-type').value = task.type;
   byId('t-due').value = task.due;
   byId('t-priority').value = task.priority;
+  byId('t-calendar-color').value = task.calendarColor || '';
   byId('t-slot').value = task.slot || 'any';
   byId('t-status').value = task.status;
   renderCheckboxList('t-assigned-list', assigneeOptions(getAssignedIds(task)), getAssignedIds(task), CURRENT_USER?.role === 'team');
@@ -2380,21 +2698,25 @@ function editTask(id) {
   byId('task-reminders-list').innerHTML = '';
   taskReminderCount = 0;
   (task.reminders?.length ? task.reminders : [{ daysBefore: 1, time: DEFAULT_REMINDER_TIME }]).forEach((entry) => addReminderRow(entry));
+  setSocialTaskForm(task.socialFormat);
+  setupTaskGuestFields(id);
   openModal('task-modal');
 }
 
 function syncRecurringTemplateFromTask(task) {
   if (!task.repeatType || task.repeatType === 'none') return '';
   const existingId = task.recurringTemplateId || newId('r');
+  const previous=DB.recurring.find(item=>item.id===existingId);
   const template = {
     id: existingId,
     name: task.name,
     client: getPrimaryClientId(task),
     clientIds: getClientIds(task),
     type: task.type,
-    anchorDate: task.due,
+    anchorDate: previous?.anchorDate || task.due,
     startDate: task.start || '',
     priority: task.priority,
+    calendarColor: task.calendarColor,
     assigned: getAssignedIds(task)[0] || '',
     assignedIds: getAssignedIds(task),
     reminders: getReminderList(task),
@@ -2428,6 +2750,11 @@ async function saveTask() {
   }
 
   const id = byId('edit-task-id').value || newTaskId;
+  const existingTask=DB.tasks.find(entry=>entry.id===id);
+  const socialFormat=existingTask?.socialFormat||taskSocialFormat;
+  if(socialFormat && (clientIds.length!==1 || !assignedIds.length)) {
+    showToast('Choose one brand and at least one assignee for the social brief.','error');return;
+  }
   const task = {
     id,
     name,
@@ -2438,6 +2765,7 @@ async function saveTask() {
     start: byId('t-start').value,
     due,
     priority: byId('t-priority').value,
+    calendarColor: calendarColor(byId('t-calendar-color').value),
     slot: byId('t-slot').value,
     status: byId('t-status').value,
     assigned: assignedIds[0] || '',
@@ -2461,6 +2789,21 @@ async function saveTask() {
     showToast('Ask a manager to set up repeating work.', 'error');
     return;
   }
+  if(socialFormat && existingTask?.status!=='done' && task.status==='done') {
+    showToast('Save the task details first, then complete the brief from Work.','error');return;
+  }
+  const guestRoot=byId('t-guests');
+  if(guestRoot.dataset.state==='loading'){showToast('Guest email settings are still loading. Try again shortly.','error');return;}
+  let guestChanges;
+  try {
+    guestChanges=readGuestFields(guestRoot.querySelector('[data-work-guests]'),taskGuestSettings||undefined);
+    if(hasGuests(guestChanges)&&(task.repeatType!=='none'||task.status==='done'))throw new Error('Guest emails are available for open, one-time tasks only.');
+  } catch(error) {
+    const controls=guestRoot.querySelector('[data-work-guests]');
+    if(controls)controls.open=true;
+    showToast(error.message,'error');
+    return;
+  }
   const previousRecurring = structuredClone(DB.recurring);
   task.recurringTemplateId = syncRecurringTemplateFromTask(task);
   const template = task.recurringTemplateId ? DB.recurring.find((item) => item.id === task.recurringTemplateId) : null;
@@ -2469,7 +2812,14 @@ async function saveTask() {
   let committed = false;
   try {
     await ensureSession();
-    await rpc('save_task', { p_task: mapTaskToRow(task), p_expected: taskEditVersion, p_template: template });
+    if(guestChanges)await rpc('save_invited_task',{
+      p_task:mapTaskToRow(task),p_expected:taskEditVersion,p_template:template,p_color:task.calendarColor||null,
+      p_social:!existingTask&&socialFormat?socialFormat:null,p_guests:guestChanges});
+    else if(task.calendarColor || existingTask?.calendarColor)await rpc('save_calendar_task',{
+      p_task:mapTaskToRow(task),p_expected:taskEditVersion,p_template:template,p_color:task.calendarColor||null,
+      p_social:!existingTask&&socialFormat?socialFormat:null});
+    else if(socialFormat && !existingTask)await rpc('create_social_brief',{p_task:mapTaskToRow(task),p_format:socialFormat});
+    else await rpc('save_task', { p_task: mapTaskToRow(task), p_expected: taskEditVersion, p_template: template });
     committed = true;
     closeModal('task-modal');
     await loadWorkspace();
@@ -2479,7 +2829,8 @@ async function saveTask() {
   } catch (error) {
     if (!committed) DB.recurring = previousRecurring;
     console.error(error);
-    showToast(committed ? 'Task saved. Refresh the workspace to see the latest data.' : error.message || 'Unable to save task', committed ? 'success' : 'error');
+    const message=guestChanges&&error?.code==='PGRST202'?'Guest emails are not set up yet. Ask your admin to apply the invitations migration.':error.message;
+    showToast(committed ? 'Task saved. Refresh the workspace to see the latest data.' : message || 'Unable to save task', committed ? 'success' : 'error');
   } finally { pendingSaves.delete('task'); }
 }
 
@@ -2569,6 +2920,16 @@ async function updateTaskField(task, patch, successMessage = '') {
   if (pendingSaves.has(task.id)) return false;
   const actorId = CURRENT_USER?.id;
   if (!actorId || !canManageTask(task)) return false;
+  if(task.socialFormat && patch.status && patch.status!==task.status) {
+    if(task.status==='done') {
+      renderAll();showToast('This brief has already been delivered to Studio.','error');return false;
+    }
+    if(patch.status==='done') {
+      renderAll();
+      openDeliverable({clientId:getPrimaryClientId(task),date:task.due,format:task.socialFormat,task});
+      return false;
+    }
+  }
   pendingSaves.add(task.id);
   if (currentPage === 'tasks') renderTasksPage();
   try {
@@ -2581,6 +2942,7 @@ async function updateTaskField(task, patch, successMessage = '') {
     if (CURRENT_USER?.id !== actorId) return false;
     const updated = mapTaskFromRow(data[0]);
     DB.tasks = DB.tasks.map((item) => item.id === updated.id ? updated : item);
+    plannerRevision++;
     renderAll();
     if (successMessage) showToast(successMessage, 'success');
     return true;
@@ -2682,8 +3044,8 @@ function openClientModal() {
 }
 
 function editClient(id) {
-  if (!canEdit()) {
-    showToast('Only admins and managers can manage clients.', 'error');
+  if (!canManageClient(id)) {
+    showToast('Only admins and assigned managers can edit this client.', 'error');
     return;
   }
   const client = DB.clients.find((entry) => entry.id === id);
@@ -2759,6 +3121,11 @@ async function saveClient() {
     return;
   }
   const id = byId('edit-client-id').value || newClientId;
+  let email=byId('c-email').value.trim();
+  if(email!==DB.clients.find(entry=>entry.id===id)?.email) {
+    try {email=parseGuestEmails(email,{limit:30}).join(', ');}
+    catch(error){byId('c-email').focus();showToast(error.message,'error');return;}
+  }
   const client = {
     id,
     name,
@@ -2772,7 +3139,7 @@ async function saveClient() {
     strat_day: parseInt(byId('c-strat-day').value, 10) || 20,
     drive: byId('c-drive').value.trim(),
     contact: byId('c-contact').value.trim(),
-    email: byId('c-email').value.trim(),
+    email,
     project_start_date: byId('c-project-start').value || null,
     project_end_date: byId('c-project-end').value || null,
     timeline: collectTimelineRows(),
@@ -2803,7 +3170,7 @@ async function deleteClient(id) {
   }
   if(pendingSaves.has('delete-client'))return;
   const client=DB.clients.find(item=>item.id===id);if(!client)return;
-  if (!confirm(`Permanently delete ${client.name}? Its brand brief, Idea Station drafts and references, Studio plans and feedback, archived onboarding and sharing records, and tasks exclusive to it will be deleted. Work shared with other clients stays linked to those clients. Login accounts are not deleted. The Work export does not back up Studio. This cannot be undone.`)) return;
+  if (!confirm(`Permanently delete ${client.name}? Its brand brief, Idea Station drafts and references, planner entries, Studio plans and feedback, archived onboarding and sharing records, and tasks exclusive to it will be deleted. Work shared with other clients stays linked to those clients. Login accounts are not deleted. The Work export does not back up Studio. This cannot be undone.`)) return;
   const actor=CURRENT_USER.id,epoch=authEpoch;let committed=false;
   pendingSaves.add('delete-client');
   try {
@@ -3096,6 +3463,7 @@ async function saveRecurring() {
     return;
   }
   const id = byId('edit-recurring-id').value || newId('r');
+  const idx = DB.recurring.findIndex((item) => item.id === id);
   const template = {
     id,
     name,
@@ -3111,8 +3479,8 @@ async function saveRecurring() {
     repeatType: byId('r-repeat-type').value,
     slot: byId('r-slot').value,
     brief: byId('r-brief').value.trim(),
+    calendarColor: DB.recurring[idx]?.calendarColor,
   };
-  const idx = DB.recurring.findIndex((item) => item.id === id);
   const previous = structuredClone(DB.recurring);
   if (idx >= 0) DB.recurring[idx] = template;
   else DB.recurring.push(template);
@@ -3461,6 +3829,7 @@ function bindBaseEvents() {
   });
   document.addEventListener('keydown', (event) => {
     if (!CURRENT_USER) return;
+    if (event.key === 'Escape' && selectingTasks && !document.querySelector('.overlay.open,dialog[open]')) setTaskSelectionMode(false);
     if (event.key === 'Escape') document.querySelectorAll('.overlay.open').forEach((el) => {
       if (el.dataset.dismissible !== 'false') el.classList.remove('open');
     });
@@ -3471,6 +3840,7 @@ function bindBaseEvents() {
   });
   document.addEventListener('change',event=>{
     if(event.target.id==='task-scope' && currentPage==='tasks') {
+      resetTaskSelection();
       activeTaskView=taskViewOrDefault(event.target.value);
       renderTasksPage();renderFilterBar();rememberWorkspaceLocation('push');
     }
@@ -3562,14 +3932,15 @@ Object.assign(window, {
   openTaskView,
   setFilter,
   setTaskLayout,
+  setTaskAudience,
   openTaskModal,
   editTask,
   saveTask,
   saveQuickTask,
   deleteTask,
+  setTaskSelectionMode,
   selectTaskForDeletion,
-  selectAllTasksForDeletion,
-  clearTaskSelection,
+  toggleSelectAllTasks,
   deleteSelectedTasks,
   toggleDone,
   cycleStatus,

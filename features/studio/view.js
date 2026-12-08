@@ -1,6 +1,7 @@
 import {escapeTaskText as e} from '../../task-content.js';
 import {safeUrl} from '../../app-utils.js';
 import {calendarMonth,FEED_FORMATS,FEED_PAGE_SIZE,planningDateLabel,shiftMonth} from './model.js';
+import {CALENDAR_LAYERS,calendarColor,calendarHolidays} from '../planner/calendar-options.js';
 
 export const STATUS={
   draft:'Draft',in_review:'Internal review',changes_requested:'Changes requested',ready_to_send:'Ready to send',
@@ -11,7 +12,7 @@ const activityLabels={
   sent_to_client:'Sent to client',client_changes_recorded:'Client changes recorded',client_approval_recorded:'Client approval recorded',
   marked_posted:'Marked as posted',rescheduled:'Rescheduled',
 };
-const kindName=kind=>kind==='story'?'Story':FEED_FORMATS[kind] || 'Post';
+const kindName=kind=>kind==='task'?'Task':kind==='story'?'Story':FEED_FORMATS[kind] || 'Post';
 const formatIcons={
   reel:'<rect x="3" y="3" width="14" height="14" rx="3"/><path d="M3 8h14M6 3l3 5m2-5 3 5"/><path d="m9 11 4 2.5L9 16z" fill="currentColor" stroke="none"/>',
   carousel:'<path d="M7 4h8a2 2 0 0 1 2 2v8"/><rect x="3" y="7" width="10" height="10" rx="2"/>',
@@ -31,22 +32,25 @@ function feedGrid(rows,images,canMove) {
     if(!row) return `<button class="studio-feed-tile studio-feed-add" type="button" data-studio-feed-tile="" data-studio-grid-add="${i+1}" aria-label="Add post, tile ${i+1}">
       <span class="studio-feed-plus" aria-hidden="true">+</span><span>Add post</span>
     </button>`;
-    return `<button class="studio-feed-tile" type="button" data-studio-feed-tile="${e(row.id)}"
-      data-studio-open="${e(row.id)}" data-format="${e(row.kind)}" aria-label="${kindName(row.kind)}: ${e(row.title)}" aria-describedby="studio-tile-state-${i}"${canMove(row)?' data-studio-movable aria-keyshortcuts="M"':''}>
-      ${art(images[row.artwork],row.kind)}
+    return `<button class="studio-feed-tile${row.placeholder?' studio-feed-pending':''}" type="button" data-studio-feed-tile="${e(row.id)}"
+      ${entryTarget(row)} data-format="${e(row.kind)}" aria-label="${kindName(row.kind)}: ${e(row.title)}" aria-describedby="studio-tile-state-${i}"${canMove(row)?' data-studio-movable aria-keyshortcuts="M"':''}>
+      ${row.placeholder?'<span class="studio-artwork-empty"><span>In process</span><small>Cover pending</small></span>':art(images[row.artwork],row.kind)}
       ${formatBadge(row.kind)}
       <span class="studio-feed-caption"><i class="studio-dot" data-stage="${e(row.status)}" aria-hidden="true"></i><span>${e(row.title)}</span></span>
-      <span class="sr-only" id="studio-tile-state-${i}">${STATUS[row.status] || 'Draft'} &middot; ${planningDateLabel(row.planned_on)}</span>
+      <span class="sr-only" id="studio-tile-state-${i}">${entryState(row)} &middot; ${planningDateLabel(row.planned_on)}</span>
     </button>`;
   }).join('');
   return `<div class="studio-feed" role="group" aria-label="Feed post tiles"${rows.some(canMove)?' aria-describedby="studio-feed-instructions"':''}>${tiles}</div>`;
 }
 
+const entryTarget=row=>`data-studio-${row.workTask?'task':row.legacyPlan?'plan':'open'}="${e(row.id)}"`;
+const entryState=row=>row.placeholder?'In process':row.workTask?(row.status==='done'?'Completed':'Work task'):STATUS[row.status] || 'Draft';
+
 export function studioWorkspace({clients,clientId,canReview,canEdit,view,month,today,rows,images,loading,error,
-  gridPage=0,hasMore=false,gridEditing=false,gridNotice='',moving=false}) {
+  gridPage=0,hasMore=false,gridEditing=false,gridNotice='',moving=false,exporting=false,holidays='all'}) {
   const client=clients.find(item=>item.id===clientId);
   if (!client) return '<section class="studio-empty"><h3>No brands in Studio</h3><p>Add a client in Work or ask an admin to assign you to a client.</p></section>';
-  const canMove=row=>gridEditing && !moving && row.status!=='posted' && canEdit(row);
+  const canMove=row=>!row.placeholder && gridEditing && !moving && !exporting && row.status!=='posted' && canEdit(row);
   const {label,days,prefix,suffix}=calendarMonth(month);
   const listByDay=new Map();
   if(view==='calendar') {
@@ -55,30 +59,38 @@ export function studioWorkspace({clients,clientId,canReview,canEdit,view,month,t
       listByDay.get(row.planned_on).push(row);
     }
   }
-  const entry=row=>`<button class="studio-event studio-event-${e(row.kind)}" type="button" data-studio-open="${e(row.id)}" aria-label="${kindName(row.kind)}: ${e(row.title)}">
-    <i class="studio-dot" data-stage="${e(row.status)}"></i><span>${e(row.title)}</span><small>${kindName(row.kind)}</small>
+  const entry=row=>`<button class="studio-event studio-event-${e(row.kind)}" data-color="${calendarColor(row.calendar_color)}" type="button" ${entryTarget(row)} aria-label="${kindName(row.kind)}: ${e(row.title)}">
+    <i class="studio-dot" data-stage="${e(row.status)}"></i><span>${e(row.title)}</span><small>${kindName(row.kind)}${row.placeholder?' &middot; In process':''}</small>
   </button>`;
+  const holidayByDay=new Map(days.map(day=>[day,calendarHolidays(day,holidays)]));
+  const renderHolidays=day=>`<div class="calendar-holidays">${holidayByDay.get(day).map(item=>`<span title="${e(item.label)}: ${e(item.name)}">${e(item.name)}</span>`).join('')}</div>`;
+  const agendaDays=days.filter(day=>listByDay.has(day)||holidayByDay.get(day).length);
   return `<div class="studio-header">
     <div><p class="studio-kicker">Creative workspace</p><h1>Content studio</h1></div>
-    <button class="studio-primary" type="button" data-studio-action="new">+ New content</button>
+    ${view==='schedule'?'':'<button class="studio-primary" type="button" data-studio-action="new">+ New content</button>'}
   </div>
   <div class="studio-toolbar">
     ${clients.length>1?`<label class="studio-brand-control"><span>Brand</span><select aria-label="Brand" data-studio-client>${clients.map(item=>`<option value="${e(item.id)}"${item.id===clientId?' selected':''}>${e(item.name)}</option>`).join('')}</select></label>`:
       `<div class="studio-brand"><span>${e(client.name.trim().slice(0,1).toUpperCase())}</span><strong>${e(client.name)}</strong></div>`}
     <div class="studio-segment" aria-label="Content view">
       ${canReview?`<button type="button" data-studio-view="review" aria-pressed="${view==='review'}">Internal review</button>`:''}
-      <button type="button" data-studio-view="calendar" aria-pressed="${view==='calendar'}">${calendarIcon} Calendar</button>
+      <button type="button" data-studio-view="schedule" aria-pressed="${view==='schedule'}">Work schedule</button>
+      <button type="button" data-studio-view="calendar" aria-pressed="${view==='calendar'}">${calendarIcon} SM Calendar</button>
       <button type="button" data-studio-view="feed" aria-pressed="${view==='feed'}">${feedIcon} Instagram grid</button>
     </div>
   </div>
-  <section class="studio-surface" aria-busy="${loading || moving}" aria-label="${view==='feed'?'Instagram feed preview':view==='review'?'Review queue':'Content calendar'}">
+  ${view==='schedule'?'<div data-studio-schedule></div>':`<section class="studio-surface" aria-busy="${loading || moving || exporting}" aria-label="${view==='feed'?'Instagram feed preview':view==='review'?'Review queue':'SM Calendar'}">
     <header class="studio-surface-head">
-      <div><h2>${view==='feed'?'Planned Instagram grid':view==='review'?'Waiting for internal review':label}</h2><p>${view==='feed'?`${label} &middot; Feed posts, latest planned date first`:view==='review'?'Approve drafts before they go to clients':'Posts and stories by planned date'}</p></div>
+      <div><h2>${view==='feed'?'Planned Instagram grid':view==='review'?'Waiting for internal review':label}</h2><p>${view==='feed'?`${label} &middot; Feed posts, latest planned date first`:view==='review'?'Approve drafts before they go to clients':'Brand tasks, briefs and posts by date'}</p>
+        ${view!=='review'?`<div class="studio-controls studio-date-nav" role="group" aria-label="Navigate months">
+          <button type="button" class="studio-quiet" data-studio-action="prev" aria-label="Previous month"${shiftMonth(month,-1)?'':' disabled'}>&lsaquo;</button>
+          ${month!==today.slice(0,7)?'<button type="button" class="studio-quiet" data-studio-action="today">Jump to today</button>':''}
+          <button type="button" class="studio-quiet" data-studio-action="next" aria-label="Next month"${shiftMonth(month,1)?'':' disabled'}>&rsaquo;</button></div>`:''}</div>
       <div class="studio-controls">
-        ${view!=='review'?`<button type="button" class="studio-quiet" data-studio-action="prev" aria-label="Previous month"${shiftMonth(month,-1)?'':' disabled'}>&lsaquo;</button>
-        <button type="button" class="studio-quiet" data-studio-action="today">Today</button>
-        <button type="button" class="studio-quiet" data-studio-action="next" aria-label="Next month"${shiftMonth(month,1)?'':' disabled'}>&rsaquo;</button>`:''}
+        ${view==='calendar'?`<label><span class="sr-only">Holiday layer</span><select class="form-control" data-studio-holidays>
+          ${Object.entries(CALENDAR_LAYERS).map(([id,label])=>`<option value="${id}"${id===holidays?' selected':''}>${e(label)}</option>`).join('')}</select></label>`:''}
         <button type="button" class="studio-quiet" data-studio-action="refresh" aria-label="Refresh content">&#x21bb;</button>
+        ${view==='feed'?`<button type="button" class="studio-quiet" data-studio-action="export"${exporting||loading?' disabled':''}>${exporting?'Preparing PDF...':'Export this grid as PDF'}</button>`:''}
       </div>
     </header>
     ${view==='feed'?`<p class="sr-only" role="status" data-studio-feed-hint></p>
@@ -92,14 +104,15 @@ export function studioWorkspace({clients,clientId,canReview,canEdit,view,month,t
       `<div class="studio-month">
         ${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day=>mark('studio-weekday',day)).join('')}
         ${mark('studio-spacer','').repeat(prefix)}
-        ${days.map(day=>`<div class="studio-day${day===today?' studio-day-today':''}">
+        ${days.map(day=>`<div class="studio-day${day===today?' studio-day-today':day<today?' calendar-past':''}">
           <button class="studio-day-number" type="button" data-studio-date="${day}" aria-label="Plan content for ${planningDateLabel(day)}">${Number(day.slice(8))}</button>
+          ${renderHolidays(day)}
           ${(listByDay.get(day)||[]).map(entry).join('')}
         </div>`).join('')}
         ${mark('studio-spacer','').repeat(suffix)}
       </div>
       <div class="studio-agenda">
-        ${listByDay.size?days.filter(day=>listByDay.has(day)).map(day=>`<section><h3>${planningDateLabel(day)}</h3>${listByDay.get(day).map(entry).join('')}</section>`).join(''):
+        ${agendaDays.length?agendaDays.map(day=>`<section${day<today?' class="calendar-past"':''}><h3>${planningDateLabel(day)}</h3>${renderHolidays(day)}${(listByDay.get(day)||[]).map(entry).join('')}</section>`).join(''):
           '<div class="studio-empty"><h3>No content this month</h3><p>Planned posts and stories appear here.</p></div>'}
       </div>`}
     ${view==='feed'&&!error&&(gridPage>0||hasMore)?`<div class="studio-feed-pager studio-controls" role="group" aria-label="Grid pages">
@@ -107,7 +120,7 @@ export function studioWorkspace({clients,clientId,canReview,canEdit,view,month,t
       <span>Page ${gridPage+1}</span>
       <button type="button" class="studio-quiet" data-studio-action="feed-next" aria-label="Next grid page"${hasMore?'':' disabled'}>&rsaquo;</button>
     </div>`:''}
-  </section>`;
+  </section>`}`;
 }
 
 const decisionButton=(action,label,style='primary')=>`<button class="studio-${style}" type="submit" data-studio-decision="${action}">${label}</button>`;
@@ -129,10 +142,11 @@ function workflowDecision(status,canReview,canEdit) {
 }
 
 export function studioDrawer({detail,editing,canReview,canEdit,nameFor=()=>null,error=''}) {
-  const {post,feedback=[],image,fromGrid=false,reschedule=false}=detail||{};
+  const {post,feedback=[],image,fromGrid=false,reschedule=false,deliverableStage,completing}=detail||{};
+  const requireAssets=post && (!post.version || Boolean(post.drive_url));
   const cover= safeUrl(image);
   const close='<button type="button" class="studio-quiet studio-close" data-studio-action="close" aria-label="Close content">&times;</button>';
-  const heading=editing?(reschedule?'Reschedule post':post?.version?'Edit content':fromGrid?'New post':'Plan content'):post?.title||'Content';
+  const heading=editing?(completing?'Complete social brief':deliverableStage==='approval'?'Post for approval':deliverableStage==='final'?'Final post':reschedule?'Reschedule post':post?.version?'Edit content':fromGrid?'New post':'Plan content'):post?.title||'Content';
   return `<header class="studio-drawer-head"><div><p class="studio-kicker">${e(post?kindName(post.kind):'Studio')}</p>
     <h2 id="studio-drawer-title">${e(heading)}</h2></div>${close}</header>
     <div class="studio-drawer-body">
@@ -146,20 +160,22 @@ export function studioDrawer({detail,editing,canReview,canEdit,nameFor=()=>null,
             ${post.kind==='story'?'<option value="story" selected>Legacy story</option>':''}</select></label>
           <label>Planned date<input type="date" name="date" min="0001-01-01" max="9999-12-31" required value="${e(post.planned_on)}"></label>
         </div>
-        <label>Artwork <small>Cover image only. JPG, PNG or WebP up to 6 MB.</small><input type="file" name="artwork" accept="image/jpeg,image/png,image/webp"></label>
+        <label>Artwork <small>Cover image only. JPG, PNG or WebP up to 6 MB.</small><input type="file" name="artwork" accept="image/jpeg,image/png,image/webp"${requireAssets&&!post.artwork?' required':''}></label>
         <div class="studio-edit-thumb" data-studio-preview data-format="${e(post.kind)}"${cover==='#'?' hidden':''}>
           <img alt="Cover preview"${cover==='#'?'':` src="${cover}"`}>
           ${formatBadge('reel')}${formatBadge('carousel')}
         </div>
         <label>Caption<textarea name="caption" rows="5" maxlength="5000" placeholder="Write the copy the client will review">${e(post.caption)}</textarea></label>
+        <label>Google Drive link<input type="url" name="drive" maxlength="2000" placeholder="https://drive.google.com/..." value="${e(post.drive_url||'')}"${requireAssets?' required':''}></label>
         ${post.status && post.status!=='draft'?'<p class="studio-note">Saving an edit returns this item to Draft. Send it for review again when ready.</p>':''}
-        <div class="studio-controls"><button class="studio-primary" type="submit">Save draft</button>
+        <div class="studio-controls"><button class="studio-primary" type="submit">${completing?'Complete and submit':deliverableStage==='approval'?'Submit for internal review':deliverableStage==='final'?'Save final post':'Save draft'}</button>
           ${post.version?'<button class="studio-quiet" type="button" data-studio-action="cancel">Cancel edit</button>':''}
         </div>
       </form>`:`
         <div class="studio-post-meta">${statusPill(post.status)}<span>${planningDateLabel(post.planned_on)}</span></div>
         <div class="studio-artwork${post.kind==='story'?' studio-artwork-story':''}" data-format="${e(post.kind)}">${art(image,post.kind)}${formatBadge(post.kind)}</div>
         ${post.caption?`<section class="studio-caption"><h3>Caption</h3><p>${e(post.caption)}</p></section>`:''}
+        ${post.drive_url && safeUrl(post.drive_url)!=='#'?`<p><a class="brief-link" href="${safeUrl(post.drive_url)}" target="_blank" rel="noopener noreferrer">Open Google Drive file</a></p>`:''}
         ${canEdit?`<div class="studio-controls">
           ${post.status!=='posted'?'<button class="studio-quiet" type="button" data-studio-action="edit">Edit content</button>':''}
           ${post.status==='draft'?'<button class="studio-primary" type="button" data-studio-action="submit_review">Submit for internal review</button>':''}

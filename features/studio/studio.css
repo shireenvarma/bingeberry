@@ -224,3 +224,14 @@ button.studio-day-number:hover,.studio-day-today .studio-day-number {background:
   .studio-drawer-body :is(input,textarea,select) {font-size:16px;}
   .theme-choice {padding-inline:7px;}
 }
+.studio-day { position:relative; }
+.studio-day-number::after { content:"";position:absolute;inset:0; }
+.studio-day .studio-event { position:relative;z-index:1; }
+.studio-day:has(.studio-day-number:hover) { box-shadow:inset 0 0 0 1px var(--border2); }
+.studio-feed-tile.studio-feed-pending { background:#767a79; }
+.studio-feed-pending .studio-artwork-empty { color:#fff; }
+.studio-date-nav { margin-top:8px; }
+.studio-day.calendar-past,.studio-agenda .calendar-past { background:var(--studio-tint); }
+.studio-event[data-color]:not([data-color=""]) {
+  background:color-mix(in srgb,var(--calendar-accent) 14%,var(--studio-paper));border-left:2px solid var(--calendar-accent);
+}

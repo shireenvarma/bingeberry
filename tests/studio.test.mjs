@@ -2,8 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
-import {calendarMonth,isPlanningDate,shiftMonth} from '../features/studio/model.js';
+import {BRIEF_FEED_ORDER,calendarMonth,feedOrder,isDriveLink,isPlanningDate,shiftMonth} from '../features/studio/model.js';
 import {createStudioRepository} from '../features/studio/repository.js';
+import {approvalPackFilename} from '../features/studio/export.js';
 
 const id=n=>`20000000-0000-0000-0000-${String(n).padStart(12,'0')}`;
 const [admin,author,teammate,reviewer,outsider,brand,other,post,story]=[1,2,3,4,5,10,11,20,21].map(id);
@@ -16,6 +17,18 @@ test('Studio calendar uses civil dates and aligns Monday-first months',()=>{
  assert.equal(leap.prefix,3);assert.equal(leap.last,'2024-02-29');
  assert.equal(isPlanningDate(leap.last),true);assert.equal(isPlanningDate('2026-02-29'),false);
  assert.equal(shiftMonth('2026-12',1),'2027-01');
+});
+
+test('Studio validates Drive links, sorts unfinished placeholders and names PDF downloads safely',()=>{
+ const day='2026-12-07',link='https://drive.google.com/file/d/example/view';
+ assert.equal(isDriveLink(link),true);
+ for(const url of ['http://drive.google.com/file','https://drive.google.com.evil.example/file','https://user@drive.google.com/file','https://drive.google.com/\\escape'])
+  assert.equal(isDriveLink(url),false);
+ const existing={id:'a',feed_order:1,planned_on:day};
+ const brief={id:'z',feed_order:BRIEF_FEED_ORDER,planned_on:day};
+ assert.deepEqual([brief,existing].sort(feedOrder),[existing,brief]);
+ assert.equal(approvalPackFilename('  Coffee / Roasters.  ','2026-12'),'Coffee - Roasters - Instagram - 2026-12.pdf');
+ assert.equal(approvalPackFilename('...','2026-12'),'Brand - Instagram - 2026-12.pdf');
 });
 
 test('the Instagram grid loads nine posts at a time for one brand and month',async()=>{
@@ -357,6 +370,133 @@ test('Studio scopes private artwork, reviews, swaps and posting to the correct u
     {kind:'reel',planned_on:'2026-12-30'},
     {kind:'carousel',planned_on:'2026-12-29'},
   ]);
+
+  const deliverables=await source('migrations/20261207_social_deliverables.sql');
+  await db.exec(deliverables);await db.exec(deliverables);
+  const briefId=id(67), finalId=id(68), drive='https://drive.google.com/file/d/assets/view';
+  const briefArt=`${brand}/${briefId}/${author}/${id(69)}.png`;
+  const finalArt=`${brand}/${finalId}/${manager}/${id(70)}.png`;
+  const briefTask={id:briefId,name:'December reel brief',brief:'Make a reel',client_id:brand,client_ids:[brand],
+    type:'Retainer',due_date:'2026-12-29',priority:'Medium',slot:'any',status:'todo',assigned_user_id:author,assigned_user_ids:[author],
+    refs:'',remind:'none',reminders:[],repeat_type:'none',recurring:false,sort_order:12};
+  await as(admin,'select create_social_brief($1,$2)',[JSON.stringify(briefTask),'reel']);
+  const [{updated_at:version}]=await as(author,'select updated_at from tasks where id=$1',[briefId]);
+  await assert.rejects(as(author,"update tasks set status='done' where id=$1",[briefId]),/Submit the cover/);
+  await assert.rejects(saveFormat(id(71),'post','2026-12-28'),/cover image and valid Google Drive link/);
+  await as(author,"insert into storage.objects values('studio-artwork',$1)",[briefArt]);
+  await as(manager,"insert into storage.objects values('studio-artwork',$1)",[finalArt]);
+  const deliver=(user,postId,asset,url,stage,task=null,expected=null)=>
+    as(user,'select save_studio_deliverable($1,$2,0,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+      [brand,postId,'Finished Reel','reel','2026-12-29','Caption',asset,url,stage,task,expected]);
+  await assert.rejects(deliver(author,briefId,briefArt,'https://example.test/nope','approval',briefId,version),/valid Google Drive/);
+  await assert.rejects(deliver(teammate,briefId,briefArt,drive,'approval',briefId,version),/cannot complete this brief/);
+  await assert.rejects(deliver(author,briefId,briefArt,drive,'approval',briefId,'2020-01-01'),/brief changed/);
+  assert.deepEqual(await as(author,'select status from tasks where id=$1',[briefId]),[{status:'todo'}]);
+  assert.deepEqual(await as(author,'select id from studio_posts where id=$1',[briefId]),[]);
+  await deliver(author,briefId,briefArt,drive,'approval',briefId,version);
+  assert.deepEqual(await as(author,'select status from tasks where id=$1',[briefId]),[{status:'done'}]);
+  assert.deepEqual(await as(author,'select status,drive_url,source_task_id,production_assignees from studio_posts where id=$1',[briefId]),
+    [{status:'in_review',drive_url:drive,source_task_id:briefId,production_assignees:[author]}]);
+  await assert.rejects(deliver(author,briefId,briefArt,drive,'approval',briefId,version),/already been delivered/);
+  await assert.rejects(as(author,'select save_studio_deliverable($1,$2,null,$3,$4,$5,$6,$7,$8,$9)',
+    [brand,briefId,'Bypass version','reel','2026-12-29','Caption',briefArt,drive,'final']),/Invalid content version/);
+  await assert.rejects(deliver(author,finalId,finalArt,drive,'final'),/Only a brand manager or admin/);
+  await deliver(manager,finalId,finalArt,drive,'final');
+  assert.deepEqual(await as(manager,'select status from studio_posts where id=$1',[finalId]),[{status:'ready_to_send'}]);
+  await db.query('delete from tasks where id=$1',[briefId]);
+  assert.deepEqual(await as(author,'select id from studio_posts where source_task_id=$1',[briefId]),[{id:briefId}]);
+
+  await db.exec(await source('migrations/20261207_work_planner.sql'));
+  const refinement=await source('migrations/20261207_workspace_calendar_refinement.sql');
+  await db.exec(refinement);await db.exec(refinement);
+  const testTask={...briefTask,id:id(75),name:'Scoped client task'};
+  await as(admin,'select save_calendar_task($1,null,null,$2,null)',[JSON.stringify(testTask),'rose']);
+  assert.deepEqual(await as(author,'select calendar_color from tasks where id=$1',[testTask.id]),[{calendar_color:'rose'}]);
+  await assert.rejects(as(admin,'select save_calendar_task($1,null,null,$2,null)',[JSON.stringify({...testTask,id:id(76)}),'invalid']),/calendar_color/);
+  assert.deepEqual(await as(admin,'select id from tasks where id=$1',[id(76)]),[]);
+  assert.deepEqual(await as(otherManager,'select id,contact,brief from clients where id=$1',[brand]),[]);
+  assert.deepEqual(await as(author,'select id from clients where id=$1',[brand]),[{id:brand}]);
+  assert.deepEqual(await as(otherManager,'select id,name from client_work_labels() where id=$1',[brand]),[{id:brand,name:'Coffee'}]);
+  const columns=await as(otherManager,'select * from client_work_labels() where id=$1',[brand]);
+  assert.equal(Object.hasOwn(columns[0],'contact'),false);
+  assert.equal(Object.hasOwn(columns[0],'brief'),false);
+  const newClient=id(77);
+  await as(manager,'insert into clients(id,name) values($1,$2)',[newClient,'Managed brand']);
+  assert.deepEqual(await as(manager,'select id from clients where id=$1',[newClient]),[{id:newClient}]);
+  await assert.rejects(as(otherManager,'select save_client($1,$2)',[JSON.stringify({id:brand,name:'Wrong brand',color:'#123456',type:'Retainer',billing_model:'retainer',industry:'',category:'',brief:'',guidelines:'',strat_day:20,drive:'',contact:'',email:''}),
+    (await as(admin,'select updated_at from clients where id=$1',[brand]))[0].updated_at]),/assigned brands/);
+  const reminder=id(78);
+  await as(admin,'select save_colored_planner_entry($1,null,$2,$3)',[reminder,JSON.stringify({client_id:brand,scheduled_on:'2026-12-29',kind:'reminder',
+    title:'Bring the camera',assigned_ids:[author,teammate]}),'sage']);
+  await as(author,'select set_planner_reminder_checked($1,true)',[reminder]);
+  assert.deepEqual(await as(author,'select entry_id from planner_reminder_checks'),[{entry_id:reminder}]);
+  assert.deepEqual(await as(teammate,'select entry_id from planner_reminder_checks'),[]);
+  await assert.rejects(as(otherManager,'select set_planner_reminder_checked($1,true)',[reminder]),/not assigned/);
+  await as(author,'select set_planner_reminder_checked($1,false)',[reminder]);
+  assert.deepEqual(await as(author,'select entry_id from planner_reminder_checks'),[]);
+
+  const invitations=await source('migrations/20261207_workspace_guest_invitations.sql');
+  await db.exec('alter table auth.users add column email_confirmed_at timestamptz; update auth.users set email_confirmed_at=now()');
+  await db.exec(invitations);await db.exec(invitations);
+  const [meeting,invalidMeeting,guestTask]=[83,84,85].map(id);
+  const [{day,tomorrow}]=(await db.query(`select ((now() at time zone 'Asia/Kolkata')::date+7)::text as "day",
+    ((now() at time zone 'Asia/Kolkata')::date+8)::text as tomorrow`)).rows;
+  const createMeeting=(actor,id,version,guests,overrides={})=>as(actor,'select save_invited_planner_entry($1,$2,$3,$4,$5)',
+    [id,version,JSON.stringify({client_id:brand,scheduled_on:day,starts_at:'11:00',kind:'meeting',title:'Client review',assigned_ids:[author],...overrides}),
+      'sage',JSON.stringify(guests)]);
+  const guests={recipients:['CLIENT@example.test','client@example.test'],includeAssignees:true,reminderHours:24,remember:true};
+  await assert.rejects(createMeeting(admin,invalidMeeting,null,{recipients:['bad@example']}),/valid email addresses/);
+  await assert.rejects(createMeeting(admin,invalidMeeting,null,{recipients:['ok@example.test']},{starts_at:null}),/Choose a time/);
+  await assert.rejects(createMeeting(author,invalidMeeting,null,guests),/Only admins and assigned managers/);
+  assert.deepEqual(await as(admin,'select id from planner_entries where id=$1',[invalidMeeting]),[]);
+  await createMeeting(admin,meeting,null,guests);
+  assert.deepEqual(await as(admin,'select email from clients where id=$1',[brand]),[{email:'client@example.test'}]);
+  assert.equal((await as(admin,`select get_work_guests('planner',$1) guests`,[meeting]))[0].guests.recipients[0],'client@example.test');
+  assert.deepEqual(await as(author,`select get_work_guests('planner',$1) guests`,[meeting]),[{guests:null}]);
+  await assert.rejects(as(author,'select * from work_guest_deliveries'),/permission denied/);
+  await assert.rejects(as(author,'select * from claim_work_guest_deliveries()'),/permission denied/);
+  const outbox=async()=> (await db.query(`select d.* from work_guest_deliveries d join work_guest_settings g
+    on g.id=d.settings_id where g.planner_id=$1 order by d.email,d.stage`,[meeting])).rows;
+  const initial=await outbox();
+  assert.equal(initial.length,4);
+  const external=initial.filter(row=>row.email==='client@example.test');
+  assert.deepEqual(external.map(row=>row.stage),['invite','reminder']);
+  assert.equal(external[1].starts_at-external[1].due_at,86400000);
+  assert.match(external[0].reply_to,/@test\.example$/);
+  const lateId=id(86);
+  const [{late_date,late_time}]=(await db.query(`select ts::date::text late_date,to_char(ts,'HH24:MI') late_time
+    from (select (now()+interval '10 hours') at time zone 'Asia/Kolkata' ts) timing`)).rows;
+  await createMeeting(admin,lateId,null,{recipients:['late@example.test'],reminderHours:24},{scheduled_on:late_date,starts_at:late_time});
+  const [{actual_hours}]=(await db.query(`select extract(epoch from d.starts_at-d.due_at)/3600 actual_hours
+    from work_guest_deliveries d join work_guest_settings g on g.id=d.settings_id where g.planner_id=$1 and d.stage='reminder'`,[lateId])).rows;
+  assert.equal(Number(actual_hours),3);
+  await as(admin,'select delete_planner_entry($1,1)',[lateId]);
+  await createMeeting(admin,meeting,1,{...guests,remember:false});
+  assert.deepEqual((await outbox()).map(row=>row.id),initial.map(row=>row.id));
+  await createMeeting(admin,meeting,2,{recipients:['client@example.test'],reminderHours:3},{scheduled_on:tomorrow});
+  const moved=await outbox();
+  assert.equal(moved.length,2);
+  assert.equal(moved[0].starts_at.getTime()-external[0].starts_at.getTime(),86400000);
+  assert.equal(moved[1].starts_at-moved[1].due_at,10800000);
+  await db.exec('set role service_role');
+  const {rows:claimed}=await db.query('select * from claim_work_guest_deliveries()');
+  assert.equal(claimed.length,1);
+  assert.equal(claimed[0].id,moved[0].id);
+  assert.deepEqual((await db.query('select * from claim_work_guest_deliveries()')).rows,[]);
+  await db.query('select finish_work_guest_delivery($1,$2,null)',[claimed[0].id,claimed[0].attempt]);
+  await db.exec('reset role');
+  await as(admin,'select delete_planner_entry($1,3)',[meeting]);
+  assert.deepEqual(await outbox(),[]);
+  await as(admin,'select save_invited_task($1,null,null,null,null,$2)',[
+    JSON.stringify({...testTask,id:guestTask,due_date:day}),JSON.stringify({recipients:['partner@example.test']})]);
+  const guestJobs=async()=> (await db.query(`select d.stage,d.starts_at from work_guest_deliveries d join work_guest_settings g
+    on d.settings_id=g.id where g.task_id=$1 order by d.stage`,[guestTask])).rows;
+  const priorTaskJobs=await guestJobs();
+  assert.equal(priorTaskJobs.length,2);
+  await as(admin,'update tasks set due_date=$2 where id=$1',[guestTask,tomorrow]);
+  assert.equal((await guestJobs())[0].starts_at-priorTaskJobs[0].starts_at,86400000);
+  await as(admin,"update tasks set status='done' where id=$1",[guestTask]);
+  assert.deepEqual(await guestJobs(),[]);
 
   const [{updated_at}]=await db.query('select updated_at from profiles where id=$1',[manager]).then(result=>result.rows);
   await as(admin,'select remove_workspace_account($1,$2)',[manager,updated_at]);

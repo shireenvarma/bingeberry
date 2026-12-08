@@ -1,4 +1,15 @@
 export const FEED_PAGE_SIZE = 9;
+export const BRIEF_FEED_ORDER = 2147483647;
+
+export function isDriveLink(value) {
+  return typeof value==='string' && value.length<=2000 && !/\s|\\/.test(value)
+    && /^https:\/\/drive\.google\.com\/.+$/i.test(value);
+}
+
+export function feedOrder(a,b) {
+  return b.planned_on.localeCompare(a.planned_on) ||
+    (a.feed_order??0)-(b.feed_order??0) || b.id.localeCompare(a.id);
+}
 export const FEED_FORMATS = {post:'Post',reel:'Reel',carousel:'Carousel'};
 export const ARTWORK_EXTENSIONS = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp'};
 export const ARTWORK_MAX_BYTES = 6 * 1024 * 1024;
