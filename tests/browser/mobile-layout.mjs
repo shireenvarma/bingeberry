@@ -240,6 +240,10 @@ try {
     for(let i=0;i<first.length;i+=4)if([0,1,2,3].some(c=>first[i+c]!==second[i+c]))changed++;
     return changed/(first.length/4);
   },[before.toString('base64'),after.toString('base64')]);
+  const assertProfileTile=async tile=>{
+    const {width,height}=await tile.boundingBox();
+    assert.ok(Math.abs(height-width*4/3)<0.1,`Expected a 3:4 tile, got ${width} x ${height}`);
+  };
   const planContent=async width=>{
     await page.evaluate(()=>showPage('studio'));
     if(width<=640)assert.equal(await page.locator('.app-topbar').evaluate(el=>getComputedStyle(el).gridTemplateRows),'56px');
@@ -256,6 +260,7 @@ try {
     await showGrid.click();
     const emptyTile=grid.getByRole('button',{name:'Add post, tile 5',exact:true});
     await emptyTile.waitFor();
+    await assertProfileTile(emptyTile);
     assert.equal(await grid.getByRole('button').count(),9);
     assert.equal(await grid.evaluate(el=>getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).length),3);
     if(width===1440)await emptyTile.press('Enter');
@@ -270,6 +275,7 @@ try {
     await page.locator('[name="artwork"]').setInputFiles(path.join(root,'assets/bingeberry-mark.png'));
     assert.equal(await page.locator(`[data-studio-preview] [data-format-badge="${kind}"]`).isVisible(),true);
     assert.match(await page.locator('[data-studio-preview] img').getAttribute('src'),/^blob:/);
+    await assertProfileTile(page.locator('[data-studio-preview]'));
     assert.equal(await date.inputValue(),'');
     await save.click();
     assert.equal(await date.evaluate(el=>el.validity.valueMissing),true);
@@ -280,6 +286,8 @@ try {
     await page.locator('dialog[open] .studio-artwork img').waitFor();
     await close.click();
     const gridId=await postButton.getAttribute('data-studio-open');
+    await assertProfileTile(postButton);
+    assert.equal(await postButton.locator('img').evaluate(el=>getComputedStyle(el).objectFit),'cover');
     assert.equal(await postButton.locator(`[data-format-badge="${kind}"]`).isVisible(),true);
     assert.equal(await grid.locator('[data-studio-feed-tile]').count(),9);
     await page.getByRole('button',{name:'SM Calendar',exact:true}).click();
@@ -975,6 +983,8 @@ try {
   await download.saveAs(pdfPath);
   const pdf=await readFile(pdfPath,'latin1');
   assert.match(pdf,/^%PDF-/);
+  assert.match(pdf,/\/Width 480\s+\/Height 640\b/);
+  assert.match(pdf,/\/Width 1254\s+\/Height 796\b/);
   assert.equal((pdf.match(/\/Type \/Page\b/g)||[]).length,12);
   assert.equal((pdf.match(/\/URI \(https:\/\/drive\.google\.com\//g)||[]).length,10);
   assert.match(pdf,/INSTAGRAM GRID.+GRID 1 OF 2/);

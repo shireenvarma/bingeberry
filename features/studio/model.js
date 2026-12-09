@@ -1,5 +1,12 @@
 export const FEED_PAGE_SIZE = 9;
+export const PROFILE_TILE = Object.freeze({width:3,height:4});
 export const BRIEF_FEED_ORDER = 2147483647;
+
+export function profileTileCrop(width,height) {
+  const scale=Math.min(width/PROFILE_TILE.width,height/PROFILE_TILE.height);
+  const cropWidth=PROFILE_TILE.width*scale,cropHeight=PROFILE_TILE.height*scale;
+  return {x:(width-cropWidth)/2,y:(height-cropHeight)/2,width:cropWidth,height:cropHeight};
+}
 
 export function isDriveLink(value) {
   return typeof value==='string' && value.length<=2000 && !/\s|\\/.test(value)

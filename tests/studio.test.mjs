@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
-import {BRIEF_FEED_ORDER,calendarMonth,feedOrder,isDriveLink,isPlanningDate,shiftMonth} from '../features/studio/model.js';
+import {BRIEF_FEED_ORDER,calendarMonth,feedOrder,isDriveLink,isPlanningDate,profileTileCrop,shiftMonth} from '../features/studio/model.js';
 import {createStudioRepository} from '../features/studio/repository.js';
 import {approvalPackFilename} from '../features/studio/export.js';
 
@@ -17,6 +17,14 @@ test('Studio calendar uses civil dates and aligns Monday-first months',()=>{
  assert.equal(leap.prefix,3);assert.equal(leap.last,'2024-02-29');
  assert.equal(isPlanningDate(leap.last),true);assert.equal(isPlanningDate('2026-02-29'),false);
  assert.equal(shiftMonth('2026-12',1),'2027-01');
+});
+
+test('profile tiles center-crop existing artwork and keep native 3:4 covers intact',()=>{
+ assert.deepEqual(profileTileCrop(1080,1440),{x:0,y:0,width:1080,height:1440});
+ assert.deepEqual(profileTileCrop(1080,1350),{x:33.75,y:0,width:1012.5,height:1350});
+ assert.deepEqual(profileTileCrop(1080,1080),{x:135,y:0,width:810,height:1080});
+ assert.deepEqual(profileTileCrop(1920,1080),{x:555,y:0,width:810,height:1080});
+ assert.deepEqual(profileTileCrop(1080,1920),{x:0,y:240,width:1080,height:1440});
 });
 
 test('Studio validates Drive links, sorts unfinished placeholders and names PDF downloads safely',()=>{

@@ -1,5 +1,5 @@
 import {safeUrl} from '../../app-utils.js';
-import {FEED_FORMATS,FEED_PAGE_SIZE,isDriveLink,planningDateLabel} from './model.js';
+import {FEED_FORMATS,FEED_PAGE_SIZE,isDriveLink,planningDateLabel,PROFILE_TILE,profileTileCrop} from './model.js';
 
 const margin=45,ink='#182e27',muted='#425f54',surface='#eef1ed',green='#1b5947';
 const latin=/^[\x20-\x7e\xa0-\xff\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u2013-\u201e\u2020-\u2022\u2026\u2030\u2039\u203a\u20ac\u2122]*$/;
@@ -34,9 +34,10 @@ async function loadCover(document,url,signal) {
       ctx.drawImage(img,sx,sy,sw,sh,0,0,w,h);
       return node.toDataURL('image/jpeg',.86);
     }
-    const crop=Math.min(width,height),tile=Math.min(480,crop);
+    const crop=profileTileCrop(width,height);
+    const tileScale=Math.max(1,Math.floor(Math.min(480,crop.width)/PROFILE_TILE.width));
     return {width:w,height:h,full:jpeg(w,h,0,0,width,height),
-      square:jpeg(tile,tile,(width-crop)/2,(height-crop)/2,crop,crop)};
+      profile:jpeg(PROFILE_TILE.width*tileScale,PROFILE_TILE.height*tileScale,crop.x,crop.y,crop.width,crop.height)};
   } finally {
     URL.revokeObjectURL(source);
   }
@@ -116,22 +117,25 @@ function renderPack(document,jsPDF,{brand,period,rows},covers) {
     pdf.setDrawColor('#9db2a9').setLineWidth(.6).line(margin,y,width-margin,y);
     return y+16;
   }
-  const gridCount=Math.ceil(rows.length/FEED_PAGE_SIZE),tile=146,gap=6;
+  const gridCount=Math.ceil(rows.length/FEED_PAGE_SIZE),gap=6,footerGap=17,footerSize=12;
+  const aspect=PROFILE_TILE.width/PROFILE_TILE.height;
   for(let page=0;page<gridCount;page++) {
     if(page)pdf.addPage();
     let y=header('BINGEBERRY / CLIENT REVIEW');
     y=writeBlock(brand,y,{size:27,family:'times',maxLines:2});
     y=writeBlock(`INSTAGRAM GRID / ${period.toUpperCase()}${gridCount>1?` / GRID ${page+1} OF ${gridCount}`:''}`,y,{size:9,color:muted})+20;
+    const tileHeight=Math.min(146/aspect,(bottom-y-2*gap-footerGap-footerSize*1.5)/3);
+    const tileWidth=tileHeight*aspect,left=(width-3*tileWidth-2*gap)/2;
     for(let i=0;i<FEED_PAGE_SIZE;i++) {
       const post=rows[page*FEED_PAGE_SIZE+i];
-      const x=(width-3*tile-2*gap)/2+i%3*(tile+gap),top=y+Math.floor(i/3)*(tile+gap);
-      pdf.setFillColor(surface).rect(x,top,tile,tile,'F');
+      const x=left+i%3*(tileWidth+gap),top=y+Math.floor(i/3)*(tileHeight+gap);
+      pdf.setFillColor(surface).rect(x,top,tileWidth,tileHeight,'F');
       if(post) {
-        pdf.addImage(covers.get(post.artwork).square,'JPEG',x,top,tile,tile);
-        drawBadge(pdf,post.kind,x+tile-27,top+5);
+        pdf.addImage(covers.get(post.artwork).profile,'JPEG',x,top,tileWidth,tileHeight);
+        drawBadge(pdf,post.kind,x+tileWidth-27,top+5);
       }
     }
-    writeBlock('Post details, captions and Drive links follow in grid order.',y+3*tile+2*gap+17);
+    writeBlock('Post details, captions and Drive links follow in grid order.',y+3*tileHeight+2*gap+footerGap,{size:footerSize});
   }
   rows.forEach((post,i)=>{
     pdf.addPage();

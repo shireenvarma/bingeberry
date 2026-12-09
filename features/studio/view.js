@@ -1,6 +1,6 @@
 import {escapeTaskText as e} from '../../task-content.js';
 import {safeUrl} from '../../app-utils.js';
-import {calendarMonth,FEED_FORMATS,FEED_PAGE_SIZE,planningDateLabel,shiftMonth} from './model.js';
+import {calendarMonth,FEED_FORMATS,FEED_PAGE_SIZE,planningDateLabel,PROFILE_TILE,shiftMonth} from './model.js';
 import {CALENDAR_LAYERS,calendarColor,calendarHolidays} from '../planner/calendar-options.js';
 
 export const STATUS={
@@ -25,6 +25,7 @@ const art=(image,kind)=>image && safeUrl(image)!=='#'
   ?`<img src="${safeUrl(image)}" alt="" loading="lazy" draggable="false">`
   :`<span class="studio-artwork-empty">${kindName(kind)}<small>No artwork yet</small></span>`;
 const statusPill=status=>`<span class="studio-status studio-status-${e(status)}">${STATUS[status] || 'Draft'}</span>`;
+const profileAspect=`style="--studio-profile-aspect:${PROFILE_TILE.width}/${PROFILE_TILE.height}"`;
 
 function feedGrid(rows,images,canMove) {
   const tiles=Array.from({length:FEED_PAGE_SIZE},(_,i)=>{
@@ -40,7 +41,7 @@ function feedGrid(rows,images,canMove) {
       <span class="sr-only" id="studio-tile-state-${i}">${entryState(row)} &middot; ${planningDateLabel(row.planned_on)}</span>
     </button>`;
   }).join('');
-  return `<div class="studio-feed" role="group" aria-label="Feed post tiles"${rows.some(canMove)?' aria-describedby="studio-feed-instructions"':''}>${tiles}</div>`;
+  return `<div class="studio-feed" ${profileAspect} role="group" aria-label="Feed post tiles"${rows.some(canMove)?' aria-describedby="studio-feed-instructions"':''}>${tiles}</div>`;
 }
 
 const entryTarget=row=>`data-studio-${row.workTask?'task':row.legacyPlan?'plan':'open'}="${e(row.id)}"`;
@@ -160,9 +161,9 @@ export function studioDrawer({detail,editing,canReview,canEdit,nameFor=()=>null,
             ${post.kind==='story'?'<option value="story" selected>Legacy story</option>':''}</select></label>
           <label>Planned date<input type="date" name="date" min="0001-01-01" max="9999-12-31" required value="${e(post.planned_on)}"></label>
         </div>
-        <label>Artwork <small>Cover image only. JPG, PNG or WebP up to 6 MB.</small><input type="file" name="artwork" accept="image/jpeg,image/png,image/webp"${requireAssets&&!post.artwork?' required':''}></label>
-        <div class="studio-edit-thumb" data-studio-preview data-format="${e(post.kind)}"${cover==='#'?' hidden':''}>
-          <img alt="Cover preview"${cover==='#'?'':` src="${cover}"`}>
+        <label>Artwork <small>Cover image only. JPG, PNG or WebP up to 6 MB.${post.kind==='story'?'':' Use 1080 x 1440 to fill the profile grid, or 1080 x 1350 for a 4:5 post with a slight crop in the grid.'}</small><input type="file" name="artwork" accept="image/jpeg,image/png,image/webp"${requireAssets&&!post.artwork?' required':''}></label>
+        <div class="studio-edit-thumb" ${profileAspect} data-studio-preview data-format="${e(post.kind)}"${cover==='#'?' hidden':''}>
+          <img alt="${post.kind==='story'?'Cover preview':'Profile grid crop preview'}"${cover==='#'?'':` src="${cover}"`}>
           ${formatBadge('reel')}${formatBadge('carousel')}
         </div>
         <label>Caption<textarea name="caption" rows="5" maxlength="5000" placeholder="Write the copy the client will review">${e(post.caption)}</textarea></label>
