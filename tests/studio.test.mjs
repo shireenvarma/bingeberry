@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
-import {BRIEF_FEED_ORDER,calendarMonth,feedOrder,isDriveLink,isPlanningDate,profileTileCrop,shiftMonth} from '../features/studio/model.js';
+import {BRIEF_FEED_ORDER,calendarMonth,canSelectReviewPost,feedOrder,isDriveLink,isPlanningDate,profileTileCrop,
+ shiftMonth,shiftStudioCalendar,studioCalendarWindow} from '../features/studio/model.js';
 import {createStudioRepository} from '../features/studio/repository.js';
 import {approvalPackFilename} from '../features/studio/export.js';
 
@@ -17,6 +18,21 @@ test('Studio calendar uses civil dates and aligns Monday-first months',()=>{
  assert.equal(leap.prefix,3);assert.equal(leap.last,'2024-02-29');
  assert.equal(isPlanningDate(leap.last),true);assert.equal(isPlanningDate('2026-02-29'),false);
  assert.equal(shiftMonth('2026-12',1),'2027-01');
+});
+
+test('Studio weeks cross months and review selection stays scoped to artwork and the right stage',()=>{
+ const week=studioCalendarWindow('2027-01-01','week');
+ assert.equal(week.first,'2026-12-28');
+ assert.equal(week.last,'2027-01-03');
+ assert.equal(shiftStudioCalendar('2027-01-01','week',1),'2027-01-08');
+ assert.equal(shiftStudioCalendar('2027-01-01','month',-1),'2026-12-01');
+ const draft={kind:'reel',status:'draft',artwork:'cover'};
+ assert.equal(canSelectReviewPost(draft,'internal',()=>true),true);
+ assert.equal(canSelectReviewPost({...draft,artwork:null},'internal',()=>true),false);
+ assert.equal(canSelectReviewPost({...draft,kind:'story'},'internal',()=>true),false);
+ assert.equal(canSelectReviewPost(draft,'client',()=>true),false);
+ assert.equal(canSelectReviewPost({...draft,status:'ready_to_send'},'client',()=>true),true);
+ assert.equal(canSelectReviewPost({...draft,status:'ready_to_send'},'client',()=>false),false);
 });
 
 test('profile tiles center-crop existing artwork and keep native 3:4 covers intact',()=>{
@@ -413,6 +429,45 @@ test('Studio scopes private artwork, reviews, swaps and posting to the correct u
   assert.deepEqual(await as(manager,'select status from studio_posts where id=$1',[finalId]),[{status:'ready_to_send'}]);
   await db.query('delete from tasks where id=$1',[briefId]);
   assert.deepEqual(await as(author,'select id from studio_posts where source_task_id=$1',[briefId]),[{id:briefId}]);
+
+  const reviewFlow=await source('migrations/20261216_studio_review_workflow.sql');
+  await db.exec(reviewFlow);await db.exec(reviewFlow);
+  const [rough,batchOne,batchTwo,reviewBrief]=[91,92,93,94].map(id);
+  const newArt=pid=>`${brand}/${pid}/${author}/${id(95)}.png`;
+  await deliver(author,rough,null,null,'draft');
+  await assert.rejects(deliver(author,id(96),null,null,'approval'),/cover image/);
+  await assert.rejects(deliver(author,id(96),null,'https://example.com/not-drive','draft'),/valid Google Drive/);
+  const action=(who,pid,ver,verb,body='')=>as(who,'select act_on_studio_post_internal($1,$2,$3,$4)',[pid,ver,verb,body]);
+  await assert.rejects(action(author,rough,1,'submit_review'),/cover image/);
+  for(const pid of [batchOne,batchTwo,reviewBrief])await as(author,"insert into storage.objects values('studio-artwork',$1)",[newArt(pid)]);
+  for(const pid of [batchOne,batchTwo])await deliver(author,pid,newArt(pid),null,'draft');
+  await as(admin,'select create_social_brief($1,$2)',[JSON.stringify({...briefTask,id:reviewBrief}),'reel']);
+  const [{updated_at:briefVersion}]=await as(author,'select updated_at from tasks where id=$1',[reviewBrief]);
+  await deliver(author,reviewBrief,newArt(reviewBrief),null,'approval',reviewBrief,briefVersion);
+  assert.deepEqual(await as(author,'select status from tasks where id=$1',[reviewBrief]),[{status:'done'}]);
+  const submit=(who,ids,versions,client=brand)=>as(who,'select submit_studio_review_batch($1,$2,$3)',[client,ids,versions]);
+  const drafts=()=>as(manager,'select status from studio_posts where id=any($1::uuid[]) order by id',[[batchOne,batchTwo]]);
+  await assert.rejects(submit(author,[batchOne,batchTwo],[1,99]),/content changed/);
+  await assert.rejects(submit(author,[batchOne,batchTwo],[1,1],other),/selection changed/);
+  await assert.rejects(submit(teammate,[batchOne,batchTwo],[1,1]),/not available/);
+  await assert.rejects(submit(author,[batchOne,batchOne],[1,1]),/different drafts/);
+  assert.deepEqual(await drafts(),[{status:'draft'},{status:'draft'}]);
+  assert.deepEqual(await as(manager,'select action from studio_feedback where post_id=$1',[batchOne]),[]);
+  await submit(author,[batchOne,batchTwo],[1,1]);
+  assert.deepEqual(await drafts(),[{status:'in_review'},{status:'in_review'}]);
+  await action(manager,batchOne,2,'approve_internal');
+  await action(author,batchOne,3,'record_sent');
+  await action(author,batchOne,4,'record_approval','Client confirmed in WhatsApp.');
+  await assert.rejects(action(author,batchOne,5,'mark_posted'),/final Google Drive link/);
+  const finalLink=(who,version,link=drive)=>as(who,'select set_studio_final_drive_link($1,$2,$3)',[batchOne,version,link]);
+  await assert.rejects(finalLink(teammate,5),/creator or a brand manager/);
+  await assert.rejects(finalLink(author,4),/content changed/);
+  await assert.rejects(finalLink(author,5,'https://drive.google.com.example.test/final'),/valid Google Drive/);
+  await finalLink(author,5);
+  assert.deepEqual(await as(author,'select status,creative_revision,version,drive_url from studio_posts where id=$1',[batchOne]),
+    [{status:'approved',creative_revision:1,version:6,drive_url:drive}]);
+  await action(author,batchOne,6,'mark_posted');
+  assert.deepEqual(await as(author,'select status from studio_posts where id=$1',[batchOne]),[{status:'posted'}]);
 
   await db.exec(await source('migrations/20261207_work_planner.sql'));
   const refinement=await source('migrations/20261207_workspace_calendar_refinement.sql');

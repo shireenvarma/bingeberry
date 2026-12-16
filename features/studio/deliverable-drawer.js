@@ -45,8 +45,12 @@ export function createDeliverableDrawer({document,save,onSaved}) {
     const current=request;
     const {title,kind,date,caption,drive,artwork}=event.target.elements;
     const error=dialog.querySelector('[data-studio-error]');
-    if(!title.value.trim() || !isPlanningDate(date.value) || !isDriveLink(drive.value.trim()) || !artworkExtension(artwork.files[0])){
-      error.textContent='Enter a title, planned date, JPG/PNG/WebP cover, and valid Google Drive link.';
+    if(!title.value.trim() || !isPlanningDate(date.value) || !artworkExtension(artwork.files[0])){
+      error.textContent='Enter a title, planned date and JPG, PNG or WebP cover.';
+      return;
+    }
+    if(drive.value.trim()&&!isDriveLink(drive.value.trim())){
+      error.textContent='Enter a valid Google Drive link, or leave it blank.';
       return;
     }
     const post={...current.post,title:title.value.trim(),kind:kind.value,planned_on:date.value,

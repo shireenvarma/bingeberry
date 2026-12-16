@@ -35,7 +35,9 @@
 .planner-day-entries{display:grid;gap:4px}
 .planner-entry-row{display:flex;align-items:center;gap:5px;min-width:0}
 .planner-entry-row>.ck{position:relative;z-index:1}
-.planner-entry-row[data-checked] .planner-entry span{text-decoration:line-through;color:var(--muted)}
+.calendar-reminder-card[data-checked]{background:var(--s2);border-radius:var(--r-sm)}
+.calendar-reminder-card[data-checked]>.planner-entry{border-left-color:var(--border2);background:transparent;color:var(--muted)}
+.calendar-reminder-card[data-checked] .planner-entry span{text-decoration:line-through}
 .planner-entry{
   --planner-kind:var(--blue);border:0;border-left:2px solid var(--planner-kind);
   border-radius:var(--r-sm);padding:5px 6px;width:100%;min-width:0;text-align:left;cursor:pointer;

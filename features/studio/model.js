@@ -1,4 +1,7 @@
+import {plannerWindow,shiftPlannerWindow} from '../planner/model.js';
+
 export const FEED_PAGE_SIZE = 9;
+export const REVIEW_BATCH_LIMIT = 50;
 export const PROFILE_TILE = Object.freeze({width:3,height:4});
 export const BRIEF_FEED_ORDER = 2147483647;
 
@@ -55,4 +58,21 @@ export function calendarMonth(month) {
   const last=isoDay(date);
   const days=Array.from({length:date.getUTCDate()},(_,index)=>month+'-'+String(index+1).padStart(2,'0'));
   return {first,last,label,prefix,days,suffix:(7-(prefix+days.length)%7)%7};
+}
+
+export function studioCalendarWindow(day,mode) {
+  return mode==='week'?{...plannerWindow(day,'week'),prefix:0,suffix:0}:calendarMonth(day.slice(0,7));
+}
+
+export function shiftStudioCalendar(day,mode,offset) {
+  const next=mode==='week'?shiftPlannerWindow(day,'week',offset):
+    (shiftMonth(day.slice(0,7),offset)||'')+'-01';
+  if(!isPlanningDate(next))return null;
+  return mode==='week'&&!studioCalendarWindow(next,mode).days.every(isPlanningDate)?null:next;
+}
+
+export function canSelectReviewPost(row,mode,canEdit) {
+  return Boolean(row.artwork && Object.hasOwn(FEED_FORMATS,row.kind) &&
+    !row.workTask && !row.plannerEntry && canEdit(row) &&
+    row.status===(mode==='client'?'ready_to_send':'draft'));
 }

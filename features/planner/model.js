@@ -1,6 +1,8 @@
 export const ENTRY_KINDS = {task:'Task',shoot:'Shoot',meeting:'Meeting',event:'Event',reminder:'Reminder',social:'Social media post'};
 export const FORMATS = {post:'Post',reel:'Reel',carousel:'Carousel'};
 export const PLANNER_VIEWS = {month:'Month',week:'Week',three:'3 days',day:'Day'};
+export const isCompletedReminder = entry => entry.kind==='reminder' && Boolean(entry.checked);
+export const isCalendarEntryDone = entry => isCompletedReminder(entry) || entry.status==='done' || entry.status==='posted';
 const span = {week:7,three:3,day:1};
 const weekday = day => (new Date(day+'T12:00:00Z').getUTCDay()+6)%7;
 const iso = date => date.toISOString().slice(0,10);

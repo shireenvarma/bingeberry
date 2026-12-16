@@ -33,9 +33,6 @@
   .stat-label { font-size:10px;letter-spacing:.05em; }
   .stat-sub { line-height:1.5; }
   .checklist-grid,.goals-grid,.clients-grid,.brief-grid,.team-updates-grid,.users-grid { grid-template-columns:minmax(0,1fr);gap:14px; }
-  .reminder-banner { align-items:flex-start;flex-wrap:wrap;padding:14px; }
-  .rb-text { min-width:0;overflow-wrap:anywhere; }
-  .reminder-banner .btn { margin-left:auto; }
   .mobile-task-summary:not([hidden]) { display:flex!important;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;color:var(--muted);font-size:12px; }
   #filter-bar { display:none;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 10px; }
   #page-tasks.mobile-filters-open #filter-bar { display:grid; }
@@ -48,6 +45,8 @@
   #tasks-tools .table-tools-note { display:none; }
   .task-view-switch { width:100%; }
   .task-view-switch button { flex:1;min-height:44px; }
+  .overview-task-filters { display:grid;grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .overview-task-filters button { flex-direction:column;gap:3px;padding:6px 4px;font-size:12px; }
   .task-view-toolbar { margin-bottom:14px; }
   .task-selection-tools:not([hidden]) { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:14px 0; }
   .task-selection-tools .btn { justify-content:center;min-width:0;padding:8px; }

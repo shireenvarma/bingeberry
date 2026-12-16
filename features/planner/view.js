@@ -1,6 +1,6 @@
 import {safeUrl} from '../../app-utils.js';
 import {escapeTaskText as e} from '../../task-content.js';
-import {ENTRY_KINDS,FORMATS,PLANNER_VIEWS,plannerDateLabel} from './model.js';
+import {ENTRY_KINDS,FORMATS,isCalendarEntryDone,isCompletedReminder,PLANNER_VIEWS,plannerDateLabel} from './model.js';
 import {CALENDAR_COLORS,CALENDAR_LAYERS,calendarColor,calendarHolidays} from './calendar-options.js';
 import {guestFields,hasGuests} from './guest-invitations.js';
 
@@ -10,13 +10,26 @@ const brandOptions = (clients,selected,empty) => option('',empty,selected)+clien
 const kindLabel = item => FORMATS[item.format] || ENTRY_KINDS[item.kind];
 const displayTime = time => time?.slice(0,5) || '';
 
+export function calendarSpanControl(active,workSchedule=false) {
+  const views=workSchedule?['week','month','three','day']:['week','month'];
+  const attribute=workSchedule?'data-planner-span':'data-studio-span';
+  return `<div class="studio-segment" role="group" aria-label="Calendar span">
+    ${views.map(view=>`<button type="button" ${attribute}="${view}" aria-pressed="${view===active}">${PLANNER_VIEWS[view]}</button>`).join('')}</div>`;
+}
+
+export function reminderCheckbox(entry,actor,scope='planner') {
+  if(entry.kind!=='reminder' || !entry.assignees?.includes(actor))return '';
+  const attribute=scope==='studio'?'data-studio-check':'data-planner-check';
+  return `<input type="checkbox" class="ck" ${attribute}="${e(entry.id)}" aria-label="Complete reminder: ${e(entry.title)}"${entry.checked?' checked':''}>`;
+}
+
 function dayTile(entry,brand,actor) {
   const label=kindLabel(entry);
-  const check=entry.kind==='reminder'&&entry.assignees.includes(actor)
-    ? `<input type="checkbox" class="ck" data-planner-check="${e(entry.id)}" aria-label="Complete reminder: ${e(entry.title)}"${entry.checked?' checked':''}>`:'';
-  return `<div class="planner-entry-row"${entry.checked?' data-checked':''}>${check}<button type="button" class="planner-entry" data-color="${calendarColor(entry.calendarColor)}" data-kind="${e(entry.kind)}" data-planner-${entry.series?'series':entry.task?'task':entry.content?'content':'item'}="${e(entry.id)}"
-    title="${e(entry.title)}" aria-label="${e(label)}: ${e(entry.title)}">
-    <small>${e(label)}${entry.time?` &middot; ${e(displayTime(entry.time))}`:''}${entry.status==='done'?' &middot; Done':entry.priority==='High'?' &middot; High':''}</small>
+  const checked=isCompletedReminder(entry);
+  return `<div class="planner-entry-row${entry.kind==='reminder'?' calendar-reminder-card':''}"${checked?' data-checked':''}>${reminderCheckbox(entry,actor)}
+    <button type="button" class="planner-entry" data-color="${calendarColor(entry.calendarColor)}" data-kind="${e(entry.kind)}" data-planner-${entry.series?'series':entry.task?'task':entry.content?'content':'item'}="${e(entry.id)}"
+    title="${e(entry.title)}" aria-label="${e(label)}: ${e(entry.title)}${checked?', Done':''}">
+    <small>${e(label)}${entry.time?` &middot; ${e(displayTime(entry.time))}`:''}${checked||entry.status==='done'?' &middot; Done':entry.priority==='High'?' &middot; High':''}</small>
     <span>${e(entry.title)}</span>${brand||entry.series?`<small>${e(brand)}${entry.series?' &middot; Repeats':''}</small>`:''}</button></div>`;
 }
 
@@ -31,13 +44,14 @@ export function plannerSurface({ctx,state,window,today,entries,loading,error,loc
   const heads=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   return `<section class="planner" aria-label="${locked?'Brand work schedule':'Tasks calendar'}">
     <div class="planner-head">
+      ${locked?calendarSpanControl(state.view,true):''}
       <div class="planner-title"><p>${ctx.admin?'Workspace plan':'Assigned to you'}</p><h2>${e(window.label)}</h2></div>
       <div class="planner-navigation" role="group" aria-label="Calendar navigation">
         <button type="button" class="btn btn-ghost btn-sm" data-planner-action="previous" aria-label="Previous period">&lsaquo;</button>
         <button type="button" class="btn btn-ghost btn-sm" data-planner-action="today">Today</button>
         <button type="button" class="btn btn-ghost btn-sm" data-planner-action="next" aria-label="Next period">&rsaquo;</button>
       </div>
-      <label class="planner-view-field"><span class="sr-only">Calendar view</span><select class="form-control" data-planner-select="view">${choices(PLANNER_VIEWS,state.view)}</select></label>
+      ${locked?'':`<label class="planner-view-field"><span class="sr-only">Calendar view</span><select class="form-control" data-planner-select="view">${choices(PLANNER_VIEWS,state.view)}</select></label>`}
     </div>
     <div class="planner-toolbar">
       ${locked?'':`<label><span class="sr-only">Calendar brand</span><select class="form-control" data-planner-select="client">${brandOptions([{id:'personal',name:'Personal only'},...ctx.clients],state.client,'All brands & personal')}</select></label>`}
@@ -50,7 +64,9 @@ export function plannerSurface({ctx,state,window,today,entries,loading,error,loc
     <div class="planner-grid" data-view="${state.view}" style="--planner-columns:${weekdays?7:window.days.length}" aria-busy="${loading}">
       ${weekdays?heads.map(day=>`<div class="planner-weekday">${day}</div>`).join(''):''}
       ${window.days.map(date=>{
-        const list=byDay.get(date)||[];
+        const list=(byDay.get(date)||[]).sort((a,b)=>Number(isCompletedReminder(a))-Number(isCompletedReminder(b)));
+        const pending=list.filter(entry=>!isCalendarEntryDone(entry)).length;
+        const completed=list.length-pending;
         const full=plannerDateLabel(date);
         const limit=state.view==='month'?3:list.length;
         const holidays=calendarHolidays(date,state.holidays);
@@ -60,7 +76,7 @@ export function plannerSurface({ctx,state,window,today,entries,loading,error,loc
           <div class="planner-day-entries">${list.slice(0,limit).map(entry=>dayTile(entry,!state.client?ctx.brandName(entry.clientId):'',ctx.actor)).join('')}
             ${list.length>limit?`<button type="button" class="planner-more" data-planner-day="${date}">+${list.length-limit} more</button>`:''}
             ${!list.length && !holidays.length && state.view==='day'?'<p class="planner-empty">Nothing scheduled for this day.</p>':''}</div>
-          ${list.length?`<button type="button" class="planner-mobile-count" data-planner-day="${date}" aria-label="${list.length} entries on ${e(full)}">${list.length}</button>`:''}
+          ${list.length?`<button type="button" class="planner-mobile-count" data-planner-day="${date}" aria-label="${pending} pending${completed?`, ${completed} done`:''} on ${e(full)}">${pending||'Done'}</button>`:''}
         </section>`;
       }).join('')}
     </div>

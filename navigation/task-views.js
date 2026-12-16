@@ -17,3 +17,13 @@ export function matchesTaskView(task, view, today) {
   }
   return true;
 }
+
+export function overviewTaskGroups(tasks,today) {
+  const all=tasks.filter(task=>task.status!=='done')
+    .sort((a,b)=>(a.due||'9999-12-31').localeCompare(b.due||'9999-12-31'));
+  return {
+    overdue:all.filter(task=>matchesTaskView(task,'overdue',today)),
+    week:all.filter(task=>task.due>=today && matchesTaskView(task,'week',today)),
+    all,
+  };
+}

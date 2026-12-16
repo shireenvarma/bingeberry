@@ -21,6 +21,9 @@ function checked({data,error}) {
     if(error.code==='PGRST202' && error.message?.includes('act_on_studio_post_internal')) {
       throw new Error('Internal approvals are not set up yet. Apply 20261125_internal_studio.sql in Supabase.');
     }
+    if(error.code==='PGRST202' && /submit_studio_review_batch|set_studio_final_drive_link/.test(error.message || '')) {
+      throw new Error('Apply 20261216_studio_review_workflow.sql in Supabase to use this action.');
+    }
     if (['42P01','PGRST205','PGRST202'].includes(error.code)) {
       throw new Error('Studio is not set up yet. Apply 20261123_studio.sql in Supabase.');
     }
@@ -79,7 +82,8 @@ export function createStudioRepository(supabase,ensureSession) {
         }
         const rows=restrict?result.data.filter(row=>row.production_assignees?.length
           ? row.production_assignees.includes(actor):row.created_by===actor):result.data;
-        return {rows,images:{}};
+        return {rows,images:view==='calendar'&&range.days?.length===7
+          ?await artwork(rows.map(row=>row.artwork).filter(Boolean).slice(0,50)).catch(()=>({})):{}};
       } catch(error) {checked({error});}
     },
     async detail(client,actor,id) {
@@ -101,10 +105,8 @@ export function createStudioRepository(supabase,ensureSession) {
     async save(client,actor,post,file,{stage='draft',task}={}) {
       await check(actor);
       let path=post.artwork || null;
-      const deliverable=post.version===0 || Boolean(post.drive_url);
-      if(deliverable && (!isDriveLink(post.drive_url) || (!file&&!path))) {
-        throw new Error('Add a cover image and a valid Google Drive link.');
-      }
+      if(post.drive_url && !isDriveLink(post.drive_url))throw new Error('Enter a valid Google Drive link.');
+      if(stage!=='draft' && !file && !path)throw new Error('Add a cover image before review.');
       let uploaded;
       if (file) {
         const ext=artworkExtension(file);
@@ -119,23 +121,29 @@ export function createStudioRepository(supabase,ensureSession) {
           p_client:client,p_id:post.id,p_version:post.version,p_title:post.title,p_kind:post.kind,p_date:post.planned_on,
           p_caption:post.caption,p_artwork:path,
         };
-        checked(await supabase.rpc(deliverable?'save_studio_deliverable':'save_studio_post',deliverable?{
-          ...payload,p_drive:post.drive_url,p_stage:stage,p_task:task?.id??null,p_task_version:task?.updatedAt??null
-        }:payload));
+        checked(await supabase.rpc('save_studio_deliverable',{
+          ...payload,p_drive:post.drive_url||null,p_stage:stage,p_task:task?.id??null,p_task_version:task?.updatedAt??null
+        }));
       } catch(error) {
         // Storage policies prevent discarding an asset if the save committed.
         if (uploaded) await storage().remove([uploaded]).catch(()=>{});
         throw error;
       }
     },
-    async approvalPack(client,actor,{first,last}) {
+    async approvalPack(client,actor,{first,last},selection) {
       await check(actor);
-      const {data}=await fetchAll(()=>posts(client,metadata+',caption,drive_url')
-        .in('kind',Object.keys(FEED_FORMATS)).not('artwork','is',null).not('drive_url','is',null)
-        .gte('planned_on',first).lte('planned_on',last)
-        .order('planned_on',{ascending:false}).order('feed_order').order('id',{ascending:false}));
-      const rows=data.filter(row=>row.artwork && isDriveLink(row.drive_url));
-      if(!rows.length)throw new Error('No posts in this month have both a cover image and a Google Drive link.');
+      const {data}=await fetchAll(()=>{
+        const query=posts(client,metadata+',caption,drive_url')
+          .in('kind',Object.keys(FEED_FORMATS)).not('artwork','is',null)
+          .gte('planned_on',first).lte('planned_on',last)
+          .order('planned_on',{ascending:false}).order('feed_order').order('id',{ascending:false});
+        return selection?query.in('id',[...selection.keys()]).eq('status','ready_to_send'):query;
+      });
+      if(selection && (data.length!==selection.size || data.some(row=>selection.get(row.id)!==row.version))){
+        throw new Error('Some selected posts changed. Refresh before preparing the client proof.');
+      }
+      const rows=data;
+      if(!rows.length)throw new Error('No posts in this period have a cover image.');
       const images={};
       for(let i=0;i<rows.length;i+=50)Object.assign(images,await artwork(rows.slice(i,i+50).map(row=>row.artwork)));
       const available=rows.filter(row=>images[row.artwork]);
@@ -148,7 +156,7 @@ export function createStudioRepository(supabase,ensureSession) {
       const read=(withColor)=>fetchAll(()=>{
         const query=supabase.from('studio_posts')
           .select('id,client_id,title,kind,planned_on,status'+(withColor?',calendar_color':''))
-          .not('drive_url','is',null).order('planned_on').order('id');
+          .not('production_assignees','eq','{}').order('planned_on').order('id');
         if(first)query.gte('planned_on',first);
         if(last)query.lte('planned_on',last);
         if(client)query.eq('client_id',client);
@@ -169,6 +177,16 @@ export function createStudioRepository(supabase,ensureSession) {
     async action(actor,post,action,body='') {
       await check(actor);
       checked(await supabase.rpc('act_on_studio_post_internal',{p_id:post.id,p_version:post.version,p_action:action,p_body:body}));
+    },
+    async submitReviewBatch(client,actor,selection) {
+      await check(actor);
+      checked(await supabase.rpc('submit_studio_review_batch',{
+        p_client:client,p_ids:[...selection.keys()],p_versions:[...selection.values()],
+      }));
+    },
+    async setFinalLink(actor,post,url) {
+      await check(actor);
+      checked(await supabase.rpc('set_studio_final_drive_link',{p_id:post.id,p_version:post.version,p_drive:url}));
     },
     async swap(client,actor,post,target) {
       await check(actor);

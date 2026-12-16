@@ -20,7 +20,7 @@ import { BRIEF_FEED_ORDER, FEED_FORMATS } from '../features/studio/model.js';
 import { assignedWork } from '../features/planner/assigned-work.js';
 import { calendarColor } from '../features/planner/calendar-options.js';
 import { addSavedGuest, getWorkGuests, guestFields, hasGuests, parseGuestEmails, readGuestFields, showGuestContacts } from '../features/planner/guest-invitations.js';
-import { matchesTaskView, TASK_VIEWS } from '../navigation/task-views.js';
+import { matchesTaskView, overviewTaskGroups, TASK_VIEWS } from '../navigation/task-views.js';
 import { createIdeaStation } from '../features/clients/ideas/controller.js';
 import { createIdeaRepository } from '../features/clients/ideas/repository.js';
 import { createStudio } from '../features/studio/controller.js';
@@ -37,7 +37,7 @@ function app(authClient = null) {
  const context={...utils,window:dom.window,document:dom.window.document,localStorage:dom.window.localStorage,
   BINGEBERRY_CONFIG:authClient ? {supabaseUrl:'https://example.supabase.co',supabaseAnonKey:'test'} : {},createClient:()=>authClient,
   taskBriefContent,escapeTaskText,renderTaskFilters,attachTaskDragAndDrop,createTaskDetails,renderTaskBoard,BOARD_STATUSES,createMobileNavigation,
-  createWorkspaceNavigation,createWorkspaceHistory,createWorkspaceLocation,matchesTaskView,TASK_VIEWS,createIdeaStation,createIdeaRepository,createStudio,createStudioRepository,bindTheme,createClientFinanceEditor,createPlanner,createPlannerRepository,
+  createWorkspaceNavigation,createWorkspaceHistory,createWorkspaceLocation,matchesTaskView,overviewTaskGroups,TASK_VIEWS,createIdeaStation,createIdeaRepository,createStudio,createStudioRepository,bindTheme,createClientFinanceEditor,createPlanner,createPlannerRepository,
   canReviewLogin,createPeopleDirectory,loadAccountProfiles,removeWorkspaceAccount,createDeliverableDrawer,BRIEF_FEED_ORDER,FEED_FORMATS,assignedWork,calendarColor,
   addSavedGuest,getWorkGuests,guestFields,hasGuests,parseGuestEmails,readGuestFields,showGuestContacts,
   crypto:globalThis.crypto,URL:globalThis.URL,URLSearchParams,Blob,console:{...console,error:()=>{}},structuredClone,
@@ -146,7 +146,9 @@ test('restoring Studio validates the saved brand, month and review permission',a
  location.save('user',{page:'studio',studio:{clientId:'removed-brand',month:'2026-14',view:'review'},work:{page:'goals'}});
  run("CURRENT_USER.role='team';bindBaseEvents();initApp();");
  await new Promise(resolve=>setImmediate(resolve));
- assert.deepEqual(reads,[['brand','user',run("todayStr.slice(0,7)+'-01'"),'calendar']]);
+ const monday=new Date(run('todayStr')+'T12:00:00Z');
+ monday.setUTCDate(monday.getUTCDate()-(monday.getUTCDay()+6)%7);
+ assert.deepEqual(reads,[['brand','user',monday.toISOString().slice(0,10),'calendar']]);
  assert.equal(doc.querySelector('#app .page.active').id,'page-studio');
  assert.equal(doc.querySelector('[data-studio-view="review"]'),null);
  assert.equal(location.read('user').studio.clientId,'brand');
@@ -370,7 +372,39 @@ test('mobile menu is keyboard-operable and closes on navigation; tables align',(
  dom.window.innerWidth=390;
  context.toggleMobileMenu(button);assert.equal(button.getAttribute('aria-expanded'),'true');
  run("showPage('tasks')");assert.equal(button.getAttribute('aria-expanded'),'false');
- for(const id of ['dash-all','dash-week','dash-overdue'])assert.equal(doc.getElementById(id).closest('table').querySelectorAll('thead th').length,9);
+ assert.equal(doc.getElementById('dash-tasks').closest('table').querySelectorAll('thead th').length,9);
+ dom.window.close();
+});
+
+test('Overview uses one task list with account-specific filters, accurate counts and separate progress',()=>{
+ const {dom,run}=app();const doc=dom.window.document;
+ run(`bindBaseEvents();
+  todayStr='2026-12-17';TODAY.setTime(new Date(todayStr+'T12:00:00').getTime());
+  const demoTask=(id,due,status='todo')=>({id,name:id,due,status,clientIds:['brand'],assignedIds:['user'],type:'Personal',priority:'Medium',sortOrder:1});
+  DB.tasks=[demoTask('next week','2026-12-21'),demoTask('no date',''),demoTask('done today',todayStr,'done'),demoTask('late','2026-12-16'),demoTask('today',todayStr),demoTask('Sunday','2026-12-20')];
+  showPage('dashboard');`);
+ const filter=key=>doc.querySelector(`[data-overview-filter="${key}"]`);
+ const current=()=>doc.querySelector('[data-overview-filter][aria-pressed="true"]').dataset.overviewFilter;
+ const ids=()=>[...doc.querySelectorAll('#dash-tasks [data-task-id]')].map(row=>row.dataset.taskId);
+ const count=key=>filter(key).querySelector('.overview-task-count').textContent;
+ const progress=doc.querySelector('#work-today progress');
+ assert.equal(doc.querySelectorAll('#page-dashboard table').length,1);
+ assert.equal(current(),'overdue');assert.deepEqual(ids(),['late']);
+ assert.deepEqual(['overdue','week','all'].map(count),['1','2','5']);
+ filter('week').click();
+ assert.deepEqual(ids(),['today','Sunday']);assert.equal(doc.querySelector('#work-today progress'),progress);
+ filter('all').click();
+ assert.deepEqual(ids(),['late','today','Sunday','next week','no date']);
+ run("showPage('tasks');showPage('dashboard');");
+ assert.equal(current(),'all');
+ run("const original=CURRENT_USER;CURRENT_USER={...original,id:'other'};renderDashboard();");
+ assert.equal(current(),'overdue');assert.deepEqual(ids(),['late']);
+ run("DB.tasks.find(task=>task.id==='late').status='done';renderDashboard();");
+ assert.equal(current(),'week');assert.equal(count('overdue'),'0');
+ filter('overdue').click();
+ assert.match(doc.getElementById('dash-tasks').textContent,/No overdue tasks/);
+ run('CURRENT_USER=original;renderDashboard();');
+ assert.equal(current(),'all');assert.equal(count('all'),'4');
  dom.window.close();
 });
 

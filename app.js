@@ -8,7 +8,7 @@ import { renderTaskBoard, BOARD_STATUSES } from './task-board.js';
 import { createMobileNavigation } from './mobile-navigation.js';
 import { createWorkspaceNavigation } from './navigation/workspace-navigation.js';
 import { createWorkspaceHistory, createWorkspaceLocation } from './navigation/workspace-location.js';
-import { matchesTaskView, TASK_VIEWS } from './navigation/task-views.js';
+import { matchesTaskView, overviewTaskGroups, TASK_VIEWS } from './navigation/task-views.js';
 import { createIdeaStation } from './features/clients/ideas/controller.js';
 import { createIdeaRepository } from './features/clients/ideas/repository.js';
 import { createStudio } from './features/studio/controller.js';
@@ -115,6 +115,8 @@ let CURRENT_USER = null;
 let currentPage = 'dashboard';
 let activeFilters = { client: 'All', type: 'All', status: 'All', assigned: 'All' };
 let activeTaskView = 'all';
+let overviewTaskFilter = null;
+let overviewFilterOwner = null;
 let taskAudience = 'all';
 let taskLayout = 'table';
 let taskLayoutOwner = null;
@@ -197,7 +199,9 @@ function getClientIdeas() {
 }
 
 function getStudio() {
-  studio ||= createStudio({root:byId('studio-root'),
+  if(studio)return studio;
+  const plannerRepository=createPlannerRepository(supabase,ensureSession);
+  studio=createStudio({root:byId('studio-root'),
     repository:createStudioRepository(supabase,ensureSession),
     getContext:()=>({userId:CURRENT_USER?.id,clients:visibleClients(),canManage:canManageClient,revision:plannerRevision,assignedOnly:!isAdmin(),
       nameFor:id=>DB.users.find(user=>user.id===id)?.name}),
@@ -209,14 +213,20 @@ function getStudio() {
         id:task.id,title:task.name,kind:task.socialFormat||'task',planned_on:task.due,status:task.status,calendar_color:task.calendarColor,
         workTask:true,placeholder:Boolean(task.socialFormat),feed_order:BRIEF_FEED_ORDER,
       })),
-    getLegacySocial:async (client,range,actor)=>{
+    getPlannerEntries:async (client,range,actor,includeWork)=>{
       if(!supabase)return [];
       try {
-        return await createPlannerRepository(supabase,ensureSession).list(actor,{...range,client,kind:'social'});
+        return await plannerRepository.list(actor,{
+          ...range,client,kind:includeWork?undefined:'social',mine:!isAdmin(),
+        });
       } catch(error) {
         if(['42P01','PGRST205'].includes(error?.code))return [];
         throw error;
       }
+    },
+    setReminderChecked:async (actor,id,checked)=>{
+      await plannerRepository.setChecked(actor,id,checked);
+      if(CURRENT_USER?.id===actor)plannerRevision++;
     },
     openWork:openTaskDetails,
   });
@@ -246,7 +256,7 @@ function buildPlanner(root,locked=false) {
     },
     listContent:(actor,scope,admin)=>createStudioRepository(supabase,ensureSession).plannerEntries(actor,scope,admin),
     openContent:entry=>{
-      if(showPage('studio',{clientId:entry.clientId,studio:{view:'calendar',month:entry.date.slice(0,7)}}))studio.openContent(entry.id);
+      if(showPage('studio',{clientId:entry.clientId,studio:{view:'calendar',day:entry.date}}))studio.openContent(entry.id);
     },
     getCursor:()=>plannerCursor,
     setCursor:(date,view)=>{plannerCursor={date,view};},
@@ -1866,7 +1876,8 @@ function fillTable(bodyId, tasks, cols = 'full', options = {}) {
   if (!body) return;
   const colspan = cols === 'team' ? 7 : 9;
   const quickAdd = options.quickAdd ? quickAddTaskRow() : '';
-  const rows = tasks.length ? tasks.map((task) => taskRow(task, cols, true, options)).join('') : `<tr class="empty-row"><td colspan="${colspan}">No tasks here</td></tr>`;
+  const rows = tasks.length ? tasks.map((task) => taskRow(task, cols, true, options)).join('') :
+    `<tr class="empty-row"><td colspan="${colspan}">${escapeTaskText(options.emptyMessage || 'No tasks here')}</td></tr>`;
   body.innerHTML = quickAdd + rows;
   const table = body.closest('table');
   table.setAttribute('role', 'table');
@@ -1896,35 +1907,56 @@ function updateBadges() {
   });
 }
 
+const overviewEmpty = {overdue:'No overdue tasks.',week:'No active tasks due through Sunday.',all:'No active tasks.'};
+const overviewFilterKey = id => `bb-overview-filter-${id}`;
+
+function readOverviewTaskFilter() {
+  const actor=CURRENT_USER?.id;
+  if(overviewFilterOwner!==actor){
+    overviewFilterOwner=actor;overviewTaskFilter=null;
+    if(actor){
+      try {
+        const saved=localStorage.getItem(overviewFilterKey(actor));
+        if(Object.hasOwn(overviewEmpty,saved))overviewTaskFilter=saved;
+      } catch { /* The filters still work without browser storage. */ }
+    }
+  }
+  return overviewTaskFilter;
+}
+
+function renderOverviewTasks(tasks) {
+  const groups=overviewTaskGroups(tasks,todayStr);
+  const active=readOverviewTaskFilter() || (groups.overdue.length?'overdue':'week');
+  for(const button of byId('page-dashboard').querySelectorAll('[data-overview-filter]')){
+    const filter=button.dataset.overviewFilter;
+    button.setAttribute('aria-pressed',String(active===filter));
+    button.querySelector('.overview-task-count').textContent=groups[filter].length;
+  }
+  fillTable('dash-tasks',groups[active],'full',{emptyMessage:overviewEmpty[active]});
+  const status=byId('overview-task-status'),count=groups[active].length;
+  const message=count?`${count} ${count===1?'task':'tasks'} shown.`:overviewEmpty[active];
+  if(status.textContent!==message)status.textContent=message;
+}
+
+function setOverviewTaskFilter(filter) {
+  if(currentPage!=='dashboard' || !CURRENT_USER?.id || !Object.hasOwn(overviewEmpty,filter))return;
+  readOverviewTaskFilter();
+  overviewTaskFilter=filter;
+  try {localStorage.setItem(overviewFilterKey(CURRENT_USER.id),filter);} catch { /* Keep the in-memory choice. */ }
+  renderOverviewTasks(visibleTasks());
+}
+
 function renderDashboard() {
   const scopedTasks = visibleTasks();
   renderTodayProgress(scopedTasks);
-  const active = scopedTasks.filter((task) => task.status !== 'done');
-  const overdue = active.filter((task) => daysFrom(task.due) < 0).sort((a, b) => compareTaskDates(a.due, b.due));
-  const week = active.filter((task) => {
-    const d = daysFrom(task.due);
-    return d >= 0 && d <= 7;
-  }).sort((a, b) => compareTaskDates(a.due, b.due));
-  const all = [...active].sort((a, b) => compareTaskDates(a.due, b.due));
+  renderOverviewTasks(scopedTasks);
   const done = scopedTasks.filter((task) => task.status === 'done');
   const pct = scopedTasks.length ? Math.round((done.length / scopedTasks.length) * 100) : 0;
 
   byId('stats-grid').innerHTML = `
-    <div class="stat-card"><div class="stat-label">Overdue</div><div class="stat-val" style="color:var(--coral)">${overdue.length}</div><div class="stat-sub">need attention now</div></div>
-    <div class="stat-card"><div class="stat-label">Due This Week</div><div class="stat-val" style="color:var(--amber)">${week.length}</div><div class="stat-sub">coming up</div></div>
     <div class="stat-card"><div class="stat-label">Completed</div><div class="stat-val" style="color:var(--green)">${done.length}</div><div class="stat-sub">out of ${scopedTasks.length}</div></div>
     <div class="stat-card"><div class="stat-label">Month Progress</div><div class="stat-val">${pct}%</div><div class="stat-bar"><div class="stat-fill" style="width:${pct}%;background:var(--lime)"></div></div></div>`;
 
-  const banners = byId('reminder-banners');
-  if (overdue.length) {
-    banners.innerHTML = `<div class="reminder-banner"><span class="rb-icon">⚠️</span><div class="rb-text"><strong>${overdue.length} task${overdue.length > 1 ? 's' : ''} overdue</strong> — ${overdue.map((task) => task.name).slice(0, 3).join(', ')}${overdue.length > 3 ? '…' : ''}</div><button class="btn btn-ghost btn-sm" onclick="showPage('tasks');setFilter('status','overdue')">View All</button></div>`;
-  } else {
-    banners.innerHTML = '';
-  }
-
-  fillTable('dash-overdue', overdue);
-  fillTable('dash-week', week);
-  fillTable('dash-all', all);
   renderTeamUpdates();
 }
 
@@ -1964,7 +1996,7 @@ function renderAssignedCalendarWork(calendar) {
       },
       check:repo.setChecked,
       open:item=>{
-        if(item.content){if(showPage('studio',{clientId:item.clientId,studio:{view:'calendar',month:item.date.slice(0,7)}}))studio.openContent(item.id);}
+        if(item.content){if(showPage('studio',{clientId:item.clientId,studio:{view:'calendar',day:item.date}}))studio.openContent(item.id);}
         else {setTaskLayout('calendar');taskPlanner?.openEntry(item);}
       },
       onChange:()=>{plannerRevision++;},
@@ -3808,6 +3840,8 @@ function bindBaseEvents() {
   }));
   mobileNavigation ||= createMobileNavigation(document);
   document.addEventListener('click',(event) => {
+    const filter=event.target.closest('[data-overview-filter]');
+    if(filter){setOverviewTaskFilter(filter.dataset.overviewFilter);return;}
     const button = event.target.closest('[data-open-task]');
     if (!button) return;
     event.preventDefault();

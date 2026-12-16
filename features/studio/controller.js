@@ -1,12 +1,13 @@
 import {localDate} from '../../app-utils.js';
-import {artworkExtension,BRIEF_FEED_ORDER,calendarMonth,isDriveLink,isPlanningDate,planningDateLabel,shiftMonth} from './model.js';
+import {artworkExtension,BRIEF_FEED_ORDER,calendarMonth,canSelectReviewPost,isDriveLink,isPlanningDate,planningDateLabel,
+  REVIEW_BATCH_LIMIT,shiftStudioCalendar,studioCalendarWindow} from './model.js';
 import {studioDrawer,studioWorkspace} from './view.js';
 import {bindFeedDrag} from './feed-drag.js';
 import {approvalPackFilename,createApprovalPack,downloadApprovalPack} from './export.js';
 import {CALENDAR_LAYERS} from '../planner/calendar-options.js';
 
 export function createStudio({root,repository,getContext,today=localDate,onLocationChange=()=>{},createSchedule,
-  getWork=()=>[],getLegacySocial=async()=>[],openWork=()=>{}}) {
+  getWork=()=>[],getPlannerEntries=async()=>[],setReminderChecked,openWork=()=>{}}) {
   const document=root.ownerDocument;
   const browser=document.defaultView;
   const listeners=new browser.AbortController();
@@ -17,33 +18,46 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
   drawer.className='studio-drawer';
   drawer.setAttribute('aria-labelledby','studio-drawer-title');
   root.replaceChildren(workspace,drawer);
-  let actor,clientId='',month=today().slice(0,7),view='calendar',listVersion=0,detailVersion=0;
+  let actor,clientId='',day=today(),calendarMode='week',view='calendar',listVersion=0,detailVersion=0;
   let rows=[],images={},loading=false,busy=false,editing=false,detail=null,lastFocused=null,error='';
   let gridPage=0,hasMore=false,gridEditing=false,moving=false,gridNotice='';
   let previewUrl='',savedCover='';
   const scheduleRoot=document.createElement('div');
   let schedule=null;
   let holidays='all';
-  let revision,exporting=false;
+  let revision,exporting=false,showWork=false,selectionMode='',reviewNotice='',whatsappMessage='';
+  const selection=new Map();
   const context=()=>getContext();
   const visible=()=>context().clients.some(client=>client.id===clientId);
   const isCurrent=()=>!options.signal.aborted && context().userId===actor && visible();
   const canReview=()=>context().canManage(clientId);
   const canEdit=post=>post?.created_by===actor || canReview();
-  const sameFocus=(element,old)=>['studioAction','studioView','studioOpen','studioTask','studioPlan','studioDate','studioClient','studioGridAdd','studioHolidays']
+  const sameFocus=(element,old)=>['studioAction','studioView','studioOpen','studioTask','studioPlan','studioDate','studioClient',
+    'studioGridAdd','studioHolidays','studioSpan','studioPick','studioWork','studioCheck']
     .some(key=>old?.dataset?.[key]!==undefined && element.dataset[key]===old.dataset[key]);
-  const focusable=()=>[...workspace.querySelectorAll('button,select')].filter(el=>!el.disabled && el.getClientRects().length);
+  const focusable=()=>[...workspace.querySelectorAll('button,select,input[type="checkbox"]')].filter(el=>!el.disabled && el.getClientRects().length);
   const activeView=()=>workspace.querySelector('[data-studio-view][aria-pressed="true"]');
+  const currentRange=()=>studioCalendarWindow(day,view==='calendar'?calendarMode:'month');
   function resetGrid() {gridPage=0;hasMore=false;gridNotice='';}
-  function setMonth(next) {
-    if(next && next!==month) {month=next;resetGrid();}
+  function setDay(next) {
+    if(!isPlanningDate(next) || next===day)return;
+    if(next.slice(0,7)!==day.slice(0,7))resetGrid();
+    day=next;
+  }
+  function clearSelection() {selection.clear();selectionMode='';}
+  function clearReview() {
+    clearSelection();reviewNotice='';whatsappMessage='';
   }
 
   function render() {
     const active=document.activeElement;
+    const filtersOpen=workspace.querySelector('.studio-filters')?.open;
     feedDrag.reset();
-    workspace.innerHTML=studioWorkspace({clients:context().clients,clientId,canReview:canReview(),
-      view,month,today:today(),rows,images,loading,error,gridPage,hasMore,gridEditing,gridNotice,moving,canEdit,exporting,holidays});
+    workspace.innerHTML=studioWorkspace({clients:context().clients,clientId,actor,canReview:canReview(),
+      view,day,calendarMode,today:today(),rows,images,loading,error,gridPage,hasMore,gridEditing,gridNotice,
+      moving,canEdit,exporting,holidays,showWork,selection,selectionMode,reviewNotice,whatsappMessage});
+    const filters=workspace.querySelector('.studio-filters');
+    if(filtersOpen && filters)filters.open=true;
     const scheduleMount=workspace.querySelector('[data-studio-schedule]');
     if(scheduleMount && createSchedule) {
       scheduleMount.append(scheduleRoot);
@@ -56,26 +70,28 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
       (next || (isPager ? workspace.querySelector('.studio-feed button') || activeView() : null))?.focus({preventScroll:true});
     }
   }
-  async function load({focusPost}={}) {
+  async function load({focusPost,focusReminder}={}) {
     if(view==='review'&&!canReview())view='calendar';
+    clearSelection();
     onLocationChange();
     revision=context().revision;
     const token=++listVersion;
     if(view==='schedule'){loading=false;render();return;}
     rows=[];images={};error='';loading=true;render();
     try {
-      const range=calendarMonth(month);
+      const range=currentRange();
       const activeRows=view==='review'?[]:getWork(clientId,range);
-      const legacy=view==='review'?[]:(await getLegacySocial(clientId,range,actor)).map(plan=>({
-        id:plan.id,title:plan.title,kind:plan.format||'post',planned_on:plan.date,legacyPlan:true,
-        plan,placeholder:true,feed_order:BRIEF_FEED_ORDER,
+      const scheduled=view==='review'?[]:(await getPlannerEntries(clientId,range,actor,view==='calendar'&&showWork)).map(plan=>({
+        id:plan.id,title:plan.title,kind:plan.kind==='social'?(plan.format||'post'):plan.kind,planned_on:plan.date,plannerEntry:true,
+        plan,placeholder:plan.kind==='social',feed_order:BRIEF_FEED_ORDER,calendar_color:plan.calendarColor,
       }));
       if(token!==listVersion || !isCurrent())return;
       const result=await repository.list(clientId,actor,range,view,gridPage,
-        view==='feed'?[...activeRows.filter(row=>row.placeholder),...legacy]:[],{assignedOnly:context().assignedOnly});
+        view==='feed'?[...activeRows.filter(row=>row.placeholder),...scheduled.filter(row=>row.placeholder)]:[],{assignedOnly:context().assignedOnly});
       if (token===listVersion && isCurrent()) {
         ({rows,images,hasMore=false}=result);
-        if(view==='calendar')rows=[...rows,...activeRows,...legacy].sort((a,b)=>a.title.localeCompare(b.title));
+        if(view==='calendar')rows=[...rows,...activeRows.filter(row=>showWork||row.placeholder),...scheduled]
+          .sort((a,b)=>Number(Boolean(a.plan?.checked))-Number(Boolean(b.plan?.checked)) || a.title.localeCompare(b.title));
         if(view==='feed')gridEditing=Boolean(result.gridEditing);
         if(view==='feed' && gridPage>0 && !rows.length) {resetGrid();return load();}
       }
@@ -86,6 +102,9 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
         loading=false;render();
         if(focusPost && document.activeElement===document.body) {
           focusable().find(el=>el.dataset.studioFeedTile===focusPost)?.focus({preventScroll:true});
+        }
+        if(focusReminder && document.activeElement===document.body) {
+          focusable().find(el=>el.dataset.studioCheck===focusReminder)?.focus({preventScroll:true});
         }
       }
     }
@@ -148,7 +167,7 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
         fields.date.value!==post.planned_on || fields.caption.value!==post.caption ||
         fields.drive.value!==(post.drive_url||'') || fields.artwork.files.length>0;
     }
-    return [...drawer.querySelectorAll('[name="note"],[name="comment"]')].some(field=>field.value.length>0);
+    return [...drawer.querySelectorAll('[name="note"],[name="comment"],[data-studio-form="final-link"] input')].some(field=>field.value.length>0);
   }
   function warnBeforeUnload(event) {
     event.preventDefault();
@@ -180,7 +199,7 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
     }
     if(version!==detailVersion || !isCurrent())return;
     busy=false;
-    if(date)setMonth(date.slice(0,7));
+    if(date)setDay(date);
     if(archive) {
       gridNotice='Removed from the plan. The calendar has been updated.';
       closeDrawer();void load();return;
@@ -232,14 +251,14 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
 
   async function exportGrid() {
     if(exporting || loading)return;
-    const owner=actor,client=clientId,exportMonth=month,range=calendarMonth(month);
+    const owner=actor,client=clientId,exportMonth=day.slice(0,7),range=calendarMonth(exportMonth);
     exporting=true;gridNotice='';render();
     try {
       const pack=await repository.approvalPack(client,owner,range);
-      if(owner!==actor || client!==clientId || exportMonth!==month || !isCurrent())return;
+      if(owner!==actor || client!==clientId || exportMonth!==day.slice(0,7) || !isCurrent())return;
       const brand=context().clients.find(item=>item.id===client)?.name||'Brand';
       const pdf=await createApprovalPack(document,{...pack,period:range.label,brand},options.signal);
-      if(owner!==actor || client!==clientId || exportMonth!==month || !isCurrent())return;
+      if(owner!==actor || client!==clientId || exportMonth!==day.slice(0,7) || !isCurrent())return;
       downloadApprovalPack(document,pdf.blob,approvalPackFilename(brand,exportMonth));
       const skipped=pack.skipped+pdf.skipped;
       if(skipped)gridNotice=`PDF downloaded. ${skipped} ${skipped===1?'post was omitted because its cover':'posts were omitted because their covers'} could not be loaded.`;
@@ -251,32 +270,123 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
     }
   }
 
+  async function confirmBatch() {
+    if(view!=='calendar' || !selectionMode || !selection.size || exporting || loading)return;
+    const mode=selectionMode,chosen=new Map(selection),client=clientId,owner=actor,range=currentRange();
+    const current=()=>isCurrent() && actor===owner && clientId===client;
+    exporting=true;reviewNotice='';render();
+    try {
+      if(mode==='internal'){
+        await repository.submitReviewBatch(client,owner,chosen);
+        if(!current())return;
+        reviewNotice=`${chosen.size} ${chosen.size===1?'post submitted':'posts submitted'} for internal review.`;
+        void load();
+      }else{
+        const pack=await repository.approvalPack(client,owner,range,chosen);
+        if(!current())return;
+        const brand=context().clients.find(item=>item.id===client)?.name||'Brand';
+        const pdf=await createApprovalPack(document,{...pack,period:range.label,brand,clientReview:true},options.signal);
+        if(!current())return;
+        if(pack.skipped+pdf.skipped)throw new Error('A selected cover could not be loaded. No client proof was downloaded.');
+        downloadApprovalPack(document,pdf.blob,approvalPackFilename(brand,range.first).replace(/\.pdf$/,' - Client review.pdf'));
+        clearSelection();
+        reviewNotice='Client proof downloaded. Nothing was sent.';
+        whatsappMessage=`Hi, here is the ${brand} content proof for ${range.label}. Please review the ${chosen.size===1?'post':'posts'} in the attached PDF and let us know if you approve or have any changes.`;
+      }
+    } catch(cause) {
+      if(current())reviewNotice=cause.message||'Could not complete this selection.';
+    } finally {
+      exporting=false;
+      if(current())render();
+    }
+  }
+
   workspace.addEventListener('change',event=>{
+    if(event.target.matches('[data-studio-check]')){
+      const input=event.target,id=input.dataset.studioCheck;
+      const row=rows.find(item=>item.id===id && item.plan?.kind==='reminder');
+      if(!isCurrent() || !row?.plan.assignees.includes(actor) || !setReminderChecked)return;
+      const owner=actor,brand=clientId,hadFocus=document.activeElement===input;
+      const stillOnCalendar=()=>isCurrent() && owner===actor && brand===clientId && view==='calendar';
+      input.disabled=true;
+      void setReminderChecked(owner,id,input.checked).then(()=>{
+        if(stillOnCalendar())void load({focusReminder:hadFocus && [input,document.body].includes(document.activeElement)?id:null});
+      }).catch(cause=>{
+        if(stillOnCalendar()){
+          reviewNotice=cause.message || 'Could not update the reminder.';
+          input.checked=row.plan.checked;
+          input.disabled=false;
+          render();
+        }
+      });
+      return;
+    }
     if(event.target.matches('[data-studio-holidays]') && Object.hasOwn(CALENDAR_LAYERS,event.target.value)){
       holidays=event.target.value;render();return;
     }
+    if(event.target.matches('[data-studio-work]')){
+      if(exporting){event.target.checked=showWork;return;}
+      showWork=event.target.checked;clearReview();void load();return;
+    }
     if(event.target.matches('[data-studio-client]') && context().clients.some(client=>client.id===event.target.value)) {
       if(moving || exporting || (view==='schedule' && schedule && !schedule.canLeave())){event.target.value=clientId;return;}
-      closeDrawer();clientId=event.target.value;resetGrid();void load();
+      closeDrawer();clientId=event.target.value;resetGrid();clearReview();void load();
     }
   },options);
   workspace.addEventListener('click',event=>{
     const data=event.target.closest('button')?.dataset;
     if(!data || moving || exporting || !isCurrent())return;
+    if(data.studioAction==='review-start' || data.studioAction==='proof-start'){
+      clearReview();
+      selectionMode=data.studioAction==='proof-start'?'client':'internal';
+      render();workspace.querySelector('[data-studio-action="batch-cancel"]')?.focus();
+      return;
+    }
+    if(data.studioPick){
+      const row=rows.find(item=>item.id===data.studioPick);
+      if(selection.has(data.studioPick))selection.delete(data.studioPick);
+      else if(row && selection.size<REVIEW_BATCH_LIMIT && canSelectReviewPost(row,selectionMode,canEdit))
+        selection.set(row.id,row.version);
+      render();return;
+    }
+    if(data.studioAction==='batch-cancel'){
+      const trigger=selectionMode==='client'?'proof-start':'review-start';
+      clearReview();render();workspace.querySelector(`[data-studio-action="${trigger}"]`)?.focus();return;
+    }
+    if(data.studioAction==='batch-confirm'){void confirmBatch();return;}
+    if(data.studioAction==='copy-proof'){
+      const message=workspace.querySelector('.studio-proof-note textarea');
+      try {
+        void browser.navigator.clipboard.writeText(whatsappMessage).then(()=>{
+          if(message.isConnected){reviewNotice='WhatsApp message copied. Nothing was sent.';render();}
+        },()=>{message.focus();message.select();});
+      } catch {message.focus();message.select();}
+      return;
+    }
+    if(data.studioSpan){
+      if(view==='calendar' && data.studioSpan!==calendarMode){calendarMode=data.studioSpan;clearReview();void load();}
+      return;
+    }
     if(data.studioOpen) {void openPost(data.studioOpen);return;}
     if(data.studioTask) {openWork(data.studioTask,event.target.closest('button'));return;}
     if(data.studioPlan) {
       const selected=rows.find(row=>row.id===data.studioPlan)?.plan;
-      if(selected){view='schedule';void load();schedule?.openEntry(selected);}
+      if(selected){clearReview();view='schedule';void load();schedule?.openEntry(selected);}
       return;
     }
     if(data.studioAction==='export'){void exportGrid();return;}
     if(data.studioGridAdd!==undefined) {newPost('',{fromGrid:true});return;}
-    if(data.studioDate || data.studioAction==='new') {newPost(data.studioDate || (today().slice(0,7)===month?today():month+'-01'));return;}
+    if(data.studioDate || data.studioAction==='new') {
+      if(!selectionMode){
+        const {first,last}=currentRange(),now=today();
+        newPost(data.studioDate || (now>=first&&now<=last?now:day));
+      }
+      return;
+    }
     if(data.studioView) {
       if(view!==data.studioView && (view!=='schedule' || !schedule || schedule.canLeave())){
-        if(view==='schedule' && schedule?.date)setMonth(schedule.date.slice(0,7));
-        view=data.studioView;void load();
+        if(view==='schedule' && schedule?.date)setDay(schedule.date);
+        clearReview();view=data.studioView;void load();
       }
       return;
     }
@@ -286,9 +396,11 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
       else if(data.studioAction==='feed-next' && hasMore)gridPage++;
       else return;
     }
-    if(data.studioAction==='today')setMonth(today().slice(0,7));
-    if(data.studioAction==='prev' || data.studioAction==='next')setMonth(shiftMonth(month,data.studioAction==='prev'?-1:1));
-    if(data.studioAction)void load();
+    if(data.studioAction==='today')setDay(today());
+    if(data.studioAction==='prev' || data.studioAction==='next'){
+      setDay(shiftStudioCalendar(day,view==='calendar'?calendarMode:'month',data.studioAction==='prev'?-1:1));
+    }
+    if(data.studioAction){clearReview();void load();}
   },options);
   for(const name of ['input','change'])drawer.addEventListener(name,syncUnloadWarning,options);
   drawer.addEventListener('change',event=>{
@@ -337,26 +449,38 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
       if(action)act(action,form.elements.note.value.trim());
       return;
     }
+    if(form.dataset.studioForm==='final-link'){
+      const post=detail.post,url=form.elements.drive.value.trim();
+      if(!isDriveLink(url)){
+        drawer.querySelector('[data-studio-error]').textContent='Enter a valid Google Drive link.';return;
+      }
+      void mutate(()=>repository.setFinalLink(actor,post,url),{id:post.id});
+      return;
+    }
     const {title,kind,date,caption,artwork,drive}=form.elements;
     if(!title.value.trim() || !isPlanningDate(date.value)) {
       drawer.querySelector('[data-studio-error]').textContent='Enter a title and a valid date.';return;
     }
-    if((!detail.post.version || drive.value.trim()) && !isDriveLink(drive.value.trim())) {
+    if(drive.value.trim() && !isDriveLink(drive.value.trim())) {
       drawer.querySelector('[data-studio-error]').textContent='Enter a valid Google Drive link.';return;
     }
     const post={...detail.post,title:title.value.trim(),kind:kind.value,planned_on:date.value,caption:caption.value,drive_url:drive.value.trim()};
     void mutate(()=>repository.save(clientId,actor,post,artwork.files[0]),{id:post.id,date:post.planned_on});
   },options);
   return {
-    get location() {return {clientId,month,view};},
+    get location() {return {clientId,month:day.slice(0,7),day,calendarMode,view};},
     openContent(id) {if(isCurrent())void openPost(id);},
     refreshContent(date) {
-      if(date)setMonth(date.slice(0,7));
+      if(date)setDay(date);
       if(clientId && isCurrent())void load();
     },
     canLeave() {
+      if(exporting)return false;
       if(view==='schedule' && schedule && !schedule.canLeave())return false;
-      if (!drawer.open) return true;
+      if (!drawer.open) {
+        if(selectionMode || reviewNotice || whatsappMessage){clearReview();render();}
+        return true;
+      }
       if (busy || !discardChanges()) return false;
       closeDrawer();
       return true;
@@ -365,13 +489,16 @@ export function createStudio({root,repository,getContext,today=localDate,onLocat
       const {userId,clients}=context();
       const requested=preferred || restore?.clientId || clientId;
       const next=(userId && (clients.find(client=>client.id===requested)?.id || clients[0]?.id)) || '';
-      const changed=actor!==userId || next!==clientId;
-      if(changed){closeDrawer();actor=userId;clientId=next;listVersion++;rows=[];images={};moving=false;resetGrid();}
-      const beforeMonth=month,beforeView=view;
-      if(typeof restore?.month==='string' && isPlanningDate(restore.month+'-01'))setMonth(restore.month);
+      const changedActor=actor!==userId,changed=changedActor||next!==clientId;
+      if(changed){closeDrawer();actor=userId;clientId=next;listVersion++;rows=[];images={};moving=false;resetGrid();clearReview();}
+      if(changedActor){day=today();calendarMode='week';showWork=false;holidays='all';view='calendar';}
+      const beforeDay=day,beforeView=view,beforeMode=calendarMode;
+      if(isPlanningDate(restore?.day))setDay(restore.day);
+      else if(typeof restore?.month==='string' && restore.month!==day.slice(0,7))setDay(restore.month+'-01');
+      if(['week','month'].includes(restore?.calendarMode))calendarMode=restore.calendarMode;
       if(['calendar','feed','review','schedule'].includes(restore?.view))view=restore.view;
       if(view==='review'&&!canReview())view='calendar';
-      const changedLocation=changed || month!==beforeMonth || view!==beforeView
+      const changedLocation=changed || day!==beforeDay || view!==beforeView || calendarMode!==beforeMode
         || (view!=='schedule' && revision!==context().revision);
       if(next && (changedLocation || refresh))void load();
       else if(changedLocation || !workspace.hasChildNodes()) {onLocationChange();render();}

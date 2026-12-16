@@ -80,7 +80,7 @@ function drawBadge(pdf,kind,x,y) {
   }
 }
 
-function renderPack(document,jsPDF,{brand,period,rows},covers) {
+function renderPack(document,jsPDF,{brand,period,rows,clientReview},covers) {
   const pdf=new jsPDF({unit:'pt',format:'a4',putOnlyUsedFonts:true});
   pdf.setProperties({title:`${brand} - Instagram - ${period}`,creator:'BingeBerry'});
   const width=pdf.internal.pageSize.getWidth(),bottom=pdf.internal.pageSize.getHeight()-margin;
@@ -121,7 +121,7 @@ function renderPack(document,jsPDF,{brand,period,rows},covers) {
   const aspect=PROFILE_TILE.width/PROFILE_TILE.height;
   for(let page=0;page<gridCount;page++) {
     if(page)pdf.addPage();
-    let y=header('BINGEBERRY / CLIENT REVIEW');
+    let y=header(clientReview?'BINGEBERRY / CLIENT REVIEW':'BINGEBERRY / STUDIO PLANNING');
     y=writeBlock(brand,y,{size:27,family:'times',maxLines:2});
     y=writeBlock(`INSTAGRAM GRID / ${period.toUpperCase()}${gridCount>1?` / GRID ${page+1} OF ${gridCount}`:''}`,y,{size:9,color:muted})+20;
     const tileHeight=Math.min(146/aspect,(bottom-y-2*gap-footerGap-footerSize*1.5)/3);
@@ -135,7 +135,7 @@ function renderPack(document,jsPDF,{brand,period,rows},covers) {
         drawBadge(pdf,post.kind,x+tileWidth-27,top+5);
       }
     }
-    writeBlock('Post details, captions and Drive links follow in grid order.',y+3*tileHeight+2*gap+footerGap,{size:footerSize});
+    writeBlock('Post details, captions and available Drive links follow in grid order.',y+3*tileHeight+2*gap+footerGap,{size:footerSize});
   }
   rows.forEach((post,i)=>{
     pdf.addPage();
@@ -150,19 +150,22 @@ function renderPack(document,jsPDF,{brand,period,rows},covers) {
     pdf.addImage(cover.full,'JPEG',(width-w)/2,y,w,h);
     y+=h+22;
     pdf.setFont('helvetica','normal').setFontSize(12).setTextColor(green);
-    // Normalize parentheses before passing the vetted Drive URL to PDF annotations.
-    const url=new URL(post.drive_url).href.replace(/[()]/g,char=>char==='('?'%28':'%29');
-    pdf.textWithLink('Open file in Google Drive',margin,y,{url});
-    writeBlock(post.caption||'No caption provided.',y+11,{nextPage:continued});
+    if(isDriveLink(post.drive_url)) {
+      // Normalize parentheses before passing the vetted Drive URL to PDF annotations.
+      const url=new URL(post.drive_url).href.replace(/[()]/g,char=>char==='('?'%28':'%29');
+      pdf.textWithLink('Open file in Google Drive',margin,y,{url});
+      y+=11;
+    }
+    writeBlock(post.caption||'No caption provided.',y,{nextPage:continued});
   });
   return pdf.output('blob');
 }
 
-export async function createApprovalPack(document,{brand,period,rows,images},signal) {
+export async function createApprovalPack(document,{brand,period,rows,images,clientReview=false},signal) {
   await import('./vendor/jspdf.umd.min.js');
   const {jsPDF}=globalThis.jspdf;
   const covers=new Map();
-  const eligible=rows.filter(row=>isDriveLink(row.drive_url)&&Object.hasOwn(FEED_FORMATS,row.kind)
+  const eligible=rows.filter(row=>Object.hasOwn(FEED_FORMATS,row.kind)
     && safeUrl(images[row.artwork])!=='#');
   const assets=[...new Set(eligible.map(row=>row.artwork))];
   for(let i=0;i<assets.length;i+=4) {
@@ -174,7 +177,7 @@ export async function createApprovalPack(document,{brand,period,rows,images},sig
   signal?.throwIfAborted();
   const ready=eligible.filter(row=>covers.has(row.artwork));
   if(!ready.length)throw new Error('Could not load any eligible covers. Try exporting again.');
-  return {blob:renderPack(document,jsPDF,{brand,period,rows:ready},covers),skipped:rows.length-ready.length};
+  return {blob:renderPack(document,jsPDF,{brand,period,rows:ready,clientReview},covers),skipped:rows.length-ready.length};
 }
 
 export function downloadApprovalPack(document,blob,filename) {

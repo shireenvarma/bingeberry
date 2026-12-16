@@ -5,6 +5,7 @@ import {PGlite} from '@electric-sql/pglite';
 import {googleMeetUrl,isPlannerDate,plannerWindow,projectCalendarTasks,projectRecurring,shiftPlannerWindow} from '../features/planner/model.js';
 import {calendarColor,calendarHolidays} from '../features/planner/calendar-options.js';
 import {parseGuestEmails} from '../features/planner/guest-invitations.js';
+import {plannerSurface} from '../features/planner/view.js';
 
 test('meeting links are limited to Google Meet join URLs and discard tracking parameters',()=>{
   assert.equal(googleMeetUrl(' https://meet.google.com/ABC-defg-hij?hs=122#test '),'https://meet.google.com/abc-defg-hij');
@@ -33,6 +34,23 @@ test('planner windows follow Monday weeks, handle year boundaries and use date-o
   assert.deepEqual(plannerWindow('2026-12-31','three').days,['2026-12-31','2027-01-01','2027-01-02']);
   assert.deepEqual(plannerWindow('2026-12-31','day').days,['2026-12-31']);
   assert.equal(shiftPlannerWindow('2026-12-31','month',1),'2027-01-01');
+});
+
+test('checked reminders stay visible and reversible without adding to the pending count',()=>{
+  const date='2026-12-07';
+  const reminder={id:'done',title:'Print the brief',kind:'reminder',date,assignees:['me'],checked:true};
+  const meeting={id:'meeting',title:'Kickoff',kind:'meeting',date,assignees:['me']};
+  const state={date,view:'month',kind:'all',client:'brand',holidays:'none'};
+  const render=entries=>plannerSurface({ctx:{actor:'me',admin:false},state,window:plannerWindow(date,state.view),
+    today:date,entries,locked:true});
+  const html=render([reminder,meeting]);
+  assert.match(html,/calendar-reminder-card" data-checked/);
+  assert.match(html,/aria-label="Complete reminder: Print the brief" checked/);
+  assert.match(html,/Reminder: Print the brief, Done/);
+  assert.match(html,/aria-label="1 pending, 1 done on /);
+  assert.ok(html.indexOf('Meeting: Kickoff')<html.indexOf('Reminder: Print the brief, Done'));
+  assert.match(render([reminder]),/aria-label="0 pending, 1 done on [^"]+">Done<\/button>/);
+  assert.match(render([{...reminder,checked:false}]),/aria-label="1 pending on /);
 });
 
 test('Tasks and Studio project the same work item with assignment, date and brand boundaries',()=>{

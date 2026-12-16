@@ -288,26 +288,25 @@ and Board is unchanged.
 
 ### Social Briefs and Client Proofs
 
-After the Work Planner migration, apply
-`supabase/migrations/20261207_social_deliverables.sql` before using this build
-against Supabase. Deploy the frontend with it: the older Studio form cannot
-create new content after the database starts requiring a Drive link.
+After the Work Planner migration, apply `20261207_social_deliverables.sql`
+and then `20261216_studio_review_workflow.sql` before deploying this build.
+If social deliverables are already installed, apply only the newer migration.
 
 In either work calendar, **Social media post > Brief** creates one assigned Work
 task. Studio's **SM Calendar** shows it alongside brand tasks and content.
 Instagram grid shows a gray **In process** tile. Completing the brief opens the
-Studio form. Saving an uploaded cover and a Google Drive link completes the
-task and replaces the placeholder in one database transaction. The Studio
+Studio form. Submitting an uploaded cover completes the task and replaces
+the placeholder in one database transaction. A Drive link is optional here.
+The Studio
 post stays after normal completed-task cleanup. Direct **Post for approval**
 and **Final post** entries skip the task, and only a brand manager or admin
 can mark content final. Neither option publishes to Instagram.
 
 Choose **Export this grid as PDF** from the Instagram grid to download the PDF
-directly, without a print dialog. It includes every Post, Reel, and Carousel for the
-selected brand and month that has an uploaded cover and a Google Drive link,
-even if still in review. Unfinished briefs are skipped. Grid previews come
-first, followed by each post's cover, caption, and clickable Drive link in grid
-order. Make sure the client has access to the Drive files.
+directly, without a print dialog. This internal planning PDF includes every
+Post, Reel, and Carousel for the selected brand and month that has an uploaded
+cover, even if still in review. Unfinished briefs are skipped. Grid previews
+come first, followed by each post's cover, caption, and any Drive link.
 
 ### Calendar and Tasks refinement
 
@@ -459,8 +458,15 @@ tables, a private artwork bucket and the internal approval and grid workflows. S
 never imported to Studio.
 
 In **Studio**, select a brand and use **New content** or a date in the calendar.
-Add an Instagram Post, Reel or Carousel with a planned date, caption and cover
-image (one JPG, PNG or WebP up to 6 MB). Reel and Carousel covers are labeled in
+**SM Calendar** opens in Week view by default. Switch to Month for a wider plan,
+or enable **Show work** in View options to see ordinary brand tasks and scheduled
+work alongside content. **Work schedule** is the full brand-filtered operations
+calendar for tasks, shoots, meetings, events, and reminders. These views do not
+create duplicate records.
+
+Plan an Instagram Post, Reel or Carousel with just a title, format and date.
+Add a caption and cover image (one JPG, PNG or WebP up to 6 MB) when ready.
+Reel and Carousel covers are labeled in
 the editor and grid. This plans the format; it does not upload reels or carousel
 slides to Instagram.
 
@@ -483,11 +489,16 @@ posts to Draft; swapping posts on the same day does not reset approvals.
 keeping its history. Posted items stay locked, and nothing is removed externally.
 
 1. The creator submits a draft for **Internal review**. An admin or a manager
-   assigned to that brand approves it or requests changes.
-2. Once **Ready to send**, staff share the existing PDF or Drive link through
-   WhatsApp as usual, then **Mark as sent** and optionally attach that link.
+   assigned to that brand approves it or requests changes. To submit several
+   drafts with artwork at once, use **Request approvals** from SM Calendar.
+2. Once **Ready to send**, select internally approved items under **Prepare
+   client proof**, download the PDF, and optionally copy the WhatsApp message.
+   Downloading does not send anything. Share it manually, then **Mark as sent**
+   on each shared post. If the PDF includes Drive links, verify client access.
 3. Staff record the client's response. **Client approved** is separate from
-   internal sign-off. After manually publishing, staff **Mark as posted**.
+   internal sign-off. Add the final Drive link before posting. Adding it to an
+   approved post keeps that approval. After manually publishing, staff **Mark
+   as posted**. BingeBerry does not auto-publish.
 
 Edits to unposted content create a new revision and return it to Draft. The
 history retains who recorded the internal decision and client reply on each
@@ -498,7 +509,6 @@ Try the full cycle with a test brand and staff account before deploying.
 
 - Add a cross-brand publishing queue when teams need to track upcoming and blocked posts across clients.
 - Before public release, add full Studio backup and restore verification.
-- Evaluate PDF review packets and copy-ready approval messages after validating the staff workflow.
 - Future publishing should be a separate server-side integration and job queue, with per-brand social accounts, protected credentials, retries, and provider capability checks. Calendar dates and client approval must not themselves trigger publication.
 
 Future Instagram integration should use [Meta's official Instagram API documentation](https://www.postman.com/meta/instagram/documentation/6yqw8pt/instagram-api).

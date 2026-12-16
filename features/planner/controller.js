@@ -34,14 +34,14 @@ export function createPlanner({root,repository,getContext,getTasks,openTask,addT
     const future=projectRecurring(getTemplates(),sourceTasks,{...scope,today:today(),saved});
     const visible=[...entries,...tasks,...future].sort((a,b)=>(a.time||'').localeCompare(b.time||'') || a.title.localeCompare(b.title));
     const active=doc.activeElement;
-    const focusKey=surface.contains(active) && ['plannerSelect','plannerAction','plannerAdd','plannerDay','plannerItem','plannerTask','plannerContent']
+    const focusKey=surface.contains(active) && ['plannerSelect','plannerSpan','plannerAction','plannerAdd','plannerDay','plannerItem','plannerTask','plannerContent','plannerCheck']
       .find(key=>active.dataset[key]!==undefined);
     surface.innerHTML=plannerSurface({ctx,state,window,today:today(),entries:visible,loading,error,locked});
-    if(focusKey) [...surface.querySelectorAll('select,button')].find(el=>el.dataset[focusKey]===active.dataset[focusKey])
+    if(focusKey) [...surface.querySelectorAll('select,button,[data-planner-check]')].find(el=>el.dataset[focusKey]===active.dataset[focusKey])
       ?.focus({preventScroll:true});
   }
 
-  function update({force=false}={}) {
+  function update({force=false,focusCheck}={}) {
     const {actor:user,admin,manager,clients,revision,mine}=getContext();
     const role=admin?'admin':manager?'manager':'team';
     if (actor!==user || access!==role) {
@@ -73,7 +73,12 @@ export function createPlanner({root,repository,getContext,getTasks,openTask,addT
             : cause?.message || 'Could not load scheduled items.';
         }
       } finally {
-        if(token===serial && validActor()){loading=false;render();}
+        if(token===serial && validActor()){
+          loading=false;render();
+          if(focusCheck && doc.activeElement===doc.body){
+            [...surface.querySelectorAll('[data-planner-check]')].find(el=>el.dataset.plannerCheck===focusCheck)?.focus({preventScroll:true});
+          }
+        }
       }
     })();
   }
@@ -191,7 +196,11 @@ export function createPlanner({root,repository,getContext,getTasks,openTask,addT
   surface.addEventListener('click',event=>{
     const button=event.target.closest('button');
     if(!button || !validActor())return;
-    const {plannerTask,plannerItem,plannerContent,plannerAdd,plannerAction,plannerDay,plannerSeries}=button.dataset;
+    const {plannerTask,plannerItem,plannerContent,plannerAdd,plannerAction,plannerDay,plannerSeries,plannerSpan}=button.dataset;
+    if(plannerSpan && locked && Object.hasOwn(PLANNER_VIEWS,plannerSpan)){
+      if(state.view!==plannerSpan){state.view=plannerSpan;setCursor(state.date,state.view);update();}
+      return;
+    }
     if(plannerSeries){openSeries(plannerSeries);return;}
     if(plannerTask){openTask(plannerTask,button);return;}
     if(plannerContent){const entry=entries.find(item=>item.id===plannerContent && item.content);if(entry)openContent(entry);return;}
@@ -221,9 +230,13 @@ export function createPlanner({root,repository,getContext,getTasks,openTask,addT
     const check=event.target.dataset.plannerCheck;
     if(check) {
       const input=event.target,owner=actor;
+      const hadFocus=doc.activeElement===input;
       input.disabled=true;
       void repository.setChecked(owner,check,input.checked).then(()=>{
-        if(validActor() && owner===actor){onChanged();update();}
+        if(validActor() && owner===actor){
+          onChanged();
+          update({focusCheck:hadFocus && [input,doc.body].includes(doc.activeElement)?check:null});
+        }
       }).catch(cause=>{
         if(validActor() && owner===actor){error=cause.message||'Could not update the reminder.';render();}
       });

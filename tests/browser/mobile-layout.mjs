@@ -29,7 +29,8 @@ return {
    const task=DB.tasks.find(task=>task.id===args.p_task);
    const status={approval:'in_review',final:'ready_to_send'}[args.p_stage]||'draft';
    posts.set(args.p_id,{...old,id:args.p_id,client_id:args.p_client,title:args.p_title,kind:args.p_kind,planned_on:args.p_date,caption:args.p_caption,
-    drive_url:args.p_drive||old?.drive_url,production_assignees:task?.assignedIds||old?.production_assignees||[CURRENT_USER.id],
+    drive_url:name==='save_studio_deliverable'?args.p_drive:old?.drive_url,
+    production_assignees:name==='save_studio_deliverable'?(task?.assignedIds||old?.production_assignees||[CURRENT_USER.id]):old?.production_assignees,
     feed_order:task?2147483647:old?.feed_order??0,
     artwork:args.p_artwork,status,created_by:'qa-user',version:args.p_version+1,creative_revision:(old?.creative_revision||0)+1});
    if(task)task.status='done';
@@ -60,6 +61,7 @@ return {
   if(name==='act_on_studio_post_internal'){
    const item=posts.get(args.p_id);
    if(!item||item.version!==args.p_version)return {error:{message:'Fixture content changed'}};
+   if(args.p_action==='mark_posted'&&!item.drive_url)return {error:{message:'Add the final Google Drive link.'}};
    const next={submit_review:'in_review',approve_internal:'ready_to_send',request_changes:'changes_requested',
     record_sent:'awaiting_client',record_approval:'approved',record_changes:'changes_requested',mark_posted:'posted'}[args.p_action];
    const action={submit_review:'submitted_internal',approve_internal:'approved_internal',record_sent:'sent_to_client',
@@ -67,6 +69,18 @@ return {
    if(next){item.status=next;item.version++;}
    feedback.push({post_id:item.id,creative_revision:item.creative_revision,action,body:args.p_body,
     from_client:false,created_by:'qa-user',created_at:new Date().toISOString()});return {};
+  }
+  if(name==='submit_studio_review_batch'){
+   const chosen=args.p_ids.map(id=>posts.get(id));
+   if(chosen.some((item,i)=>item?.client_id!==args.p_client||item.version!==args.p_versions[i]||item.status!=='draft'||!item.artwork))
+    return {error:{message:'Fixture content changed'}};
+   for(const item of chosen){item.status='in_review';item.version++;}
+   return {};
+  }
+  if(name==='set_studio_final_drive_link'){
+   const item=posts.get(args.p_id);
+   if(item?.status!=='approved'||item.version!==args.p_version)return {error:{message:'Fixture content changed'}};
+   item.drive_url=args.p_drive;item.version++;return {};
   }
   if(name==='delete_content_idea'){ideas.delete(args.p_id);return {data:null};}
   if(name==='reorder_tasks'){
@@ -103,12 +117,12 @@ return {
   })();
  },
  from:table=>{
-  let patch={},id,kinds,first,last,postId,filterId,filterIds,status,deleteIds,requireDrive,requireArtwork,assigned,assignedPlanner;
+  let patch={},id,kinds,first,last,postId,filterId,filterIds,status,deleteIds,requireProduction,requireArtwork,assigned,assignedPlanner;
   const sort=[];
   const rows=()=>[...(table==='studio_posts'?posts:table==='content_items'?ideas:table==='planner_entries'?planner:new Map()).values()]
    .filter(item=>table!=='planner_entries'||CURRENT_USER.role==='admin'||item.assigned_ids.includes(CURRENT_USER.id))
    .filter(item=>!item.archived_at&&(id===undefined||item.client_id===id)&&(!filterId||item.id===filterId)&&(!filterIds||filterIds.includes(item.id))&&(!kinds||kinds.includes(item.kind))
-    &&(!requireDrive||item.drive_url)&&(!requireArtwork||item.artwork)&&(!assigned||item.production_assignees?.includes(assigned))
+    &&(!requireProduction||item.production_assignees?.length)&&(!requireArtwork||item.artwork)&&(!assigned||item.production_assignees?.includes(assigned))
     &&(!assignedPlanner||item.assigned_ids?.includes(assignedPlanner))
     &&(!first||(item.planned_on||item.scheduled_on)>=first)&&(!last||(item.planned_on||item.scheduled_on)<=last)&&(!status||item.status===status))
    .sort((a,b)=>{
@@ -118,7 +132,7 @@ return {
   const query={delete:()=>query,update:value=>{patch=value;return query;},eq:(key,value)=>{if(key==='client_id'||(key==='id'&&table==='tasks'))id=value;
    if(key==='status')status=value;if(key==='kind')kinds=[value];if(key==='id'&&['studio_posts','planner_entries'].includes(table))filterId=value;if(key==='post_id')postId=value;return query;},
    in:(key,values)=>{if(key==='kind')kinds=values;if(key==='id'){if(table==='tasks')deleteIds=values;else filterIds=values;}return query;},
-   not:(key)=>{if(key==='drive_url')requireDrive=true;if(key==='artwork')requireArtwork=true;return query;},
+   not:(key)=>{if(key==='production_assignees')requireProduction=true;if(key==='artwork')requireArtwork=true;return query;},
    contains:(key,values)=>{if(key==='production_assignees')assigned=values[0];if(key==='assigned_ids')assignedPlanner=values[0];return query;},
    is:(key,value)=>{if(key==='client_id')id=value;return query;},
    select:()=>table==='tasks'?Promise.resolve({data:deleteIds?DB.tasks.filter(task=>deleteIds.includes(task.id)).map(({id})=>({id})):
@@ -155,6 +169,18 @@ if(new URLSearchParams(window.location.search).has('restore-navigation')){
 }
 window.__mobileQA={setPage:showPage,setRole:(role,viewGoals=false)=>{CURRENT_USER.role=role;CURRENT_USER.permissions={viewGoals};renderAll();},setTimer:()=>{focusTimerState={...focusTimerState,running:true,remainingMs:72*3600000,endsAt:Date.now()+72*3600000};setFocusRunningView('floating');showPage('tasks');},stopTimer:()=>{focusTimerState.running=false;renderAll();},showAuth:mode=>{showAuthScreen();setAuthMode(mode);},confirmEmail:()=>openSignupConfirmation('a-teammate-with-a-long-email-address@example.com'),
  showPlannerMonth:date=>{plannerCursor={date,view:'month'};renderTasksPage();},
+ seedOverview:()=>{
+  const base=DB.tasks[0],offset=days=>{
+   const date=new Date(todayStr+'T12:00:00');date.setDate(date.getDate()+days);return localDate(date);
+  };
+  DB.tasks=[
+   {...base,id:'overview-late',name:'Late delivery',due:offset(-1),status:'todo'},
+   {...base,id:'overview-current',name:'Today delivery',due:todayStr,status:'todo'},
+   {...base,id:'overview-later',name:'Later delivery',due:offset(8),status:'todo'},
+   {...base,id:'overview-done',name:'Completed delivery',due:todayStr,status:'done'},
+  ];
+  showPage('dashboard');
+ },
  seedProofExtras:async date=>{
   for(let i=0;i<8;i++)await supabase.rpc('save_studio_deliverable',{p_client:'brand',p_id:'proof-'+i,p_version:0,p_title:'Proof extra '+i,p_kind:'post',
    p_date:date,p_caption:'Extra caption '+i,p_artwork:'art-proof-'+i,p_drive:'https://drive.google.com/file/d/proof'+i+'/view',p_stage:'approval'});
@@ -246,6 +272,31 @@ try {
   };
   const planContent=async width=>{
     await page.evaluate(()=>showPage('studio'));
+    await page.getByRole('button',{name:'Month',exact:true}).click();
+    const toolbarTabs=page.locator('.studio-toolbar [aria-label="Content view"]');
+    const tabLayout=()=>toolbarTabs.evaluate(el=>{
+      const bar=el.closest('.studio-toolbar').getBoundingClientRect();
+      const {x,y,width,height}=el.getBoundingClientRect();
+      return [x-bar.x,y-bar.y,width,height];
+    });
+    const calendarTabs=await tabLayout();
+    await toolbarTabs.getByRole('button',{name:'Work schedule',exact:true}).click();
+    const schedule=page.getByRole('region',{name:'Brand work schedule'});
+    const span=schedule.getByRole('group',{name:'Calendar span'});
+    const previousSpan=await span.locator('[aria-pressed="true"]').innerText();
+    await span.getByRole('button',{name:'Week',exact:true}).click();
+    assert.equal(await span.getByRole('button',{name:'Week',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.equal(await schedule.locator('.planner-day').count(),7);
+    await span.getByRole('button',{name:'Day',exact:true}).click();
+    assert.equal(await schedule.locator('.planner-day').count(),1);
+    await span.getByRole('button',{name:'3 days',exact:true}).click();
+    assert.equal(await schedule.locator('.planner-day').count(),3);
+    await span.getByRole('button',{name:previousSpan,exact:true}).click();
+    assert.deepEqual(await tabLayout(),calendarTabs,`Studio toolbar moved at ${width}px`);
+    assert.equal(await page.getByRole('button',{name:'+ New content',exact:true}).count(),0);
+    await noOverflow(`Brand Work Schedule at ${width}px`);
+    await toolbarTabs.getByRole('button',{name:'SM Calendar',exact:true}).click();
+    assert.deepEqual(await tabLayout(),calendarTabs,`Studio toolbar did not restore at ${width}px`);
     if(width<=640)assert.equal(await page.locator('.app-topbar').evaluate(el=>getComputedStyle(el).gridTemplateRows),'56px');
     const close=page.getByRole('button',{name:'Close content',exact:true});
     const save=page.getByRole('button',{name:'Save draft',exact:true});
@@ -280,7 +331,7 @@ try {
     await save.click();
     assert.equal(await date.evaluate(el=>el.validity.valueMissing),true);
     await date.fill(datePrefix+'12');
-    await page.getByLabel('Google Drive link',{exact:true}).fill('https://drive.google.com/file/d/spring/view');
+    assert.equal(await page.getByLabel('Google Drive link',{exact:true}).evaluate(el=>el.required),false);
     await save.click();
     await page.getByRole('heading',{name:postTitle,exact:true}).waitFor();
     await page.locator('dialog[open] .studio-artwork img').waitFor();
@@ -322,6 +373,10 @@ try {
     await page.getByRole('button',{name:'Record client approval',exact:true}).click();
     await page.locator('dialog[open] .studio-status-approved').waitFor();
     assert.equal(await page.getByRole('link',{name:'Open shared draft',exact:true}).getAttribute('href'),'https://drive.google.com/example');
+    assert.equal(await page.getByRole('button',{name:'Mark as posted',exact:true}).count(),0);
+    await page.getByLabel('Final Google Drive link',{exact:true}).fill('https://drive.google.com/file/d/spring/view');
+    await page.getByRole('button',{name:'Save final link',exact:true}).click();
+    await page.locator('dialog[open] .studio-status-approved').waitFor();
     await page.getByRole('button',{name:'Mark as posted',exact:true}).click();
     await page.locator('dialog[open] .studio-status-posted').waitFor();
     await close.click();
@@ -585,6 +640,7 @@ try {
       await calendar.getByLabel('Calendar view').selectOption('month');
       assert.ok(await calendar.locator('.planner-day').count()>=28);
       await noOverflow('Tasks calendar month on mobile');
+      await calendar.getByLabel('Calendar brand').selectOption('personal');
       await calendar.getByRole('button',{name:'+ Add entry',exact:true}).click();
       const dialog=page.getByRole('dialog',{name:'Calendar entry'});
       await dialog.waitFor({timeout:5000}).catch(error=>{throw new Error(`${error.message}; browser errors: ${errors.join(', ')}`);});
@@ -592,8 +648,22 @@ try {
       await dialog.getByText('Calendar reminder only.',{exact:false}).waitFor();
       const box=await dialog.boundingBox();
       assert.ok(box.width<=390 && box.height<=844);
-      page.once('dialog',prompt=>prompt.accept());
-      await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
+      await dialog.getByLabel('Title',{exact:true}).fill('Mobile checklist reminder');
+      await dialog.getByRole('button',{name:'Save entry',exact:true}).click();
+      await calendar.getByRole('button',{name:/^1 pending on /}).click();
+      const mobileReminder=calendar.getByRole('checkbox',{name:'Complete reminder: Mobile checklist reminder',exact:true});
+      await mobileReminder.click();
+      await calendar.getByRole('button',{name:'Reminder: Mobile checklist reminder, Done',exact:true}).waitFor();
+      await calendar.getByLabel('Calendar view').selectOption('month');
+      const completedDay=calendar.getByRole('button',{name:/^0 pending, 1 done on /});
+      assert.equal(await completedDay.innerText(),'Done');
+      await completedDay.click();
+      assert.equal(await mobileReminder.isChecked(),true);
+      await mobileReminder.click();
+      await calendar.getByRole('button',{name:'Reminder: Mobile checklist reminder',exact:true}).waitFor();
+      await calendar.getByLabel('Calendar view').selectOption('month');
+      await calendar.getByRole('button',{name:/^1 pending on /}).waitFor();
+      await calendar.getByLabel('Calendar brand').selectOption('');
       await page.locator('#task-view-table').click();
       assert.equal(await page.locator('#qa-name').inputValue(),'Keep this mobile draft');
     }
@@ -762,6 +832,7 @@ try {
   await page.getByRole('button',{name:'Studio',exact:true}).click();
   const brand=page.getByRole('combobox',{name:'Brand',exact:true});
   await brand.selectOption('second-brand');
+  await page.getByRole('button',{name:'Month',exact:true}).click();
   await page.getByRole('button',{name:'Next month',exact:true}).click();
   await page.getByRole('button',{name:'Instagram grid',exact:true}).click();
   await page.getByRole('group',{name:'Feed post tiles'}).waitFor();
@@ -898,13 +969,46 @@ try {
   await page.locator('#t-assigned-list [value="teammate"]').check();
   await page.locator('#task-modal [onclick="saveTask()"]').click();
   await work.getByRole('button',{name:'Task: Prepare December brief',exact:true}).waitFor();
-  await page.evaluate(()=>showPage('studio',{clientId:'brand',studio:{view:'schedule'}}));
+  await page.evaluate(()=>showPage('studio',{clientId:'brand',studio:{view:'schedule',calendarMode:'week'}}));
   const schedule=page.getByRole('region',{name:'Brand work schedule'});
   await schedule.getByRole('button',{name:'Reel: December showcase',exact:true}).waitFor();
   assert.equal(await schedule.getByRole('button',{name:'Task: Prepare December brief',exact:true}).count(),1);
   assert.equal(await schedule.getByRole('button',{name:'Meeting: Personal meeting',exact:true}).count(),0);
+  await schedule.getByRole('button',{name:'+ Add entry',exact:true}).click();
+  await dialog.getByLabel('Type',{exact:true}).selectOption('reminder');
+  await dialog.getByLabel('Title',{exact:true}).fill('Review the shoot notes');
+  await dialog.locator('[name="color"]').selectOption('amber');
+  await dialog.getByRole('button',{name:'Save entry',exact:true}).click();
+  const reminderCheck=region=>region.getByRole('checkbox',{name:'Complete reminder: Review the shoot notes',exact:true});
+  const pendingReminder=region=>region.getByRole('button',{name:'Reminder: Review the shoot notes',exact:true});
+  const doneReminder=region=>region.getByRole('button',{name:'Reminder: Review the shoot notes, Done',exact:true});
+  const cardBackground=button=>button.evaluate(el=>getComputedStyle(el.closest('.calendar-reminder-card')).backgroundColor);
+  await pendingReminder(schedule).waitFor();
+  const pendingBackground=await cardBackground(pendingReminder(schedule));
+  await reminderCheck(schedule).click();
+  await doneReminder(schedule).waitFor();
+  const doneBackground=await cardBackground(doneReminder(schedule));
+  assert.notEqual(doneBackground,pendingBackground);
   await page.getByRole('button',{name:'SM Calendar',exact:true}).click();
   const sm=page.getByRole('region',{name:'SM Calendar'});
+  assert.equal(await sm.getByRole('button',{name:'Week',exact:true}).getAttribute('aria-pressed'),'true');
+  assert.equal(await sm.getByRole('button',{name:'Task: Prepare December brief',exact:true}).count(),0);
+  await sm.getByText('View options',{exact:true}).click();
+  await sm.getByRole('checkbox',{name:'Show work',exact:true}).check();
+  await doneReminder(sm).waitFor();
+  assert.equal(await reminderCheck(sm).isChecked(),true);
+  assert.equal(await cardBackground(doneReminder(sm)),doneBackground);
+  await reminderCheck(sm).click();
+  await pendingReminder(sm).waitFor();
+  assert.equal(await reminderCheck(sm).isChecked(),false);
+  await reminderCheck(sm).click();
+  await doneReminder(sm).waitFor();
+  await page.getByRole('button',{name:'Work schedule',exact:true}).click();
+  await doneReminder(schedule).waitFor();
+  await reminderCheck(schedule).click();
+  await pendingReminder(schedule).waitFor();
+  await page.getByRole('button',{name:'SM Calendar',exact:true}).click();
+  await pendingReminder(sm).waitFor();
   await sm.getByRole('button',{name:'Task: Prepare December brief',exact:true}).waitFor();
   assert.equal(await sm.getByRole('button',{name:'Task: Prepare December brief',exact:true}).getAttribute('data-color'),'rose');
   await sm.getByRole('button',{name:'Reel: December showcase',exact:true}).waitFor();
@@ -918,7 +1022,7 @@ try {
   const linkedId=await briefTile.getAttribute('data-studio-task');
   assert.equal(await briefTile.getAttribute('data-studio-movable'),null);
   await page.getByRole('button',{name:'Export this grid as PDF',exact:true}).click();
-  await page.getByText('No posts in this month have both a cover image and a Google Drive link.',{exact:true}).waitFor();
+  await page.getByText('No posts in this period have a cover image.',{exact:true}).waitFor();
   await briefTile.click();
   assert.equal(await page.locator('#detail-brief').inputValue(),'Show the product in use.');
   await page.getByRole('button',{name:'Close task details'}).click();
@@ -934,9 +1038,8 @@ try {
   await checkbox.click();
   await handoff.getByRole('button',{name:'Complete and submit',exact:true}).click();
   assert.equal(await handoff.locator('[name="artwork"]').evaluate(el=>el.validity.valueMissing),true);
-  assert.equal(await handoff.locator('[name="drive"]').evaluate(el=>el.validity.valueMissing),true);
+  assert.equal(await handoff.locator('[name="drive"]').evaluate(el=>el.required),false);
   await handoff.locator('[name="artwork"]').setInputFiles(path.join(root,'assets/bingeberry-mark.png'));
-  await handoff.getByLabel('Google Drive link',{exact:true}).fill('https://drive.google.com/file/d/december/view');
   await handoff.getByLabel('Caption',{exact:true}).fill('See the product in use.');
   await handoff.getByRole('button',{name:'Complete and submit',exact:true}).click();
   await workRow.getByRole('checkbox',{name:'Delivered December showcase',checked:true}).waitFor();
@@ -986,7 +1089,7 @@ try {
   assert.match(pdf,/\/Width 480\s+\/Height 640\b/);
   assert.match(pdf,/\/Width 1254\s+\/Height 796\b/);
   assert.equal((pdf.match(/\/Type \/Page\b/g)||[]).length,12);
-  assert.equal((pdf.match(/\/URI \(https:\/\/drive\.google\.com\//g)||[]).length,10);
+  assert.equal((pdf.match(/\/URI \(https:\/\/drive\.google\.com\//g)||[]).length,9);
   assert.match(pdf,/INSTAGRAM GRID.+GRID 1 OF 2/);
   assert.match(pdf,/INSTAGRAM GRID.+GRID 2 OF 2/);
   assert.doesNotMatch(pdf,/Unfinished proof brief|Unavailable cover/);
@@ -995,6 +1098,54 @@ try {
   assert.ok(order.length>=8&&order.every((position,i)=>position>(i?order[i-1]:-1)));
   await page.getByText('PDF downloaded. 1 post was omitted because its cover could not be loaded.',{exact:true}).waitFor();
   console.log('PASS shared planner: full-day clicks, brand Work tasks, placeholders, required handoff assets, assignment privacy, and direct grid-ordered PDF download');
+
+  await page.evaluate(day=>showPage('studio',{clientId:'brand',studio:{view:'calendar',day,calendarMode:'week'}}),date);
+  const studioDialog=page.locator('dialog[open].studio-drawer');
+  const batchCard=title=>sm.getByRole('button',{name:'Post: '+title,exact:true});
+  await sm.getByText('View options',{exact:true}).click();
+  await sm.getByRole('checkbox',{name:'Show work',exact:true}).uncheck();
+  await sm.getByText('View options',{exact:true}).click();
+  const weekDates=await sm.locator('.studio-week [data-studio-date]').evaluateAll(items=>items.map(el=>el.dataset.studioDate));
+  for(const [title,withArtwork,offset] of [['Rough plan',false,1],['First batch post',true,3],['Second batch post',true,5]]){
+    await page.getByRole('button',{name:'+ New content',exact:true}).click();
+    await studioDialog.getByLabel('Title',{exact:true}).fill(title);
+    await studioDialog.getByLabel('Planned date',{exact:true}).fill(weekDates[offset]);
+    if(withArtwork)await studioDialog.locator('[name="artwork"]').setInputFiles(path.join(root,'assets/bingeberry-mark.png'));
+    await studioDialog.getByRole('button',{name:'Save draft',exact:true}).click();
+    await studioDialog.getByRole('heading',{name:title,exact:true}).waitFor();
+    await studioDialog.getByRole('button',{name:'Close content',exact:true}).click();
+    await batchCard(title).waitFor();
+  }
+  const studioScreenshot=async path=>{
+    await page.locator('#main-content').evaluate(el=>{el.scrollTo({top:0,behavior:'instant'});});
+    await page.screenshot({path,animations:'disabled',style:'#toast-container { visibility: hidden }'});
+  };
+  await studioScreenshot('/tmp/bingeberry-studio-week.png');
+  await sm.getByRole('button',{name:'Request approvals',exact:true}).click();
+  assert.equal(await batchCard('Rough plan').isDisabled(),true);
+  await batchCard('First batch post').click();await batchCard('Second batch post').click();
+  const selection=sm.getByRole('group',{name:'Review selection'});
+  await selection.getByText('2 selected',{exact:true}).waitFor();
+  await studioScreenshot('/tmp/bingeberry-studio-batch.png');
+  await selection.getByRole('button',{name:'Submit for internal review',exact:true}).click();
+  await sm.getByText('2 posts submitted for internal review.',{exact:true}).waitFor();
+  await batchCard('First batch post').getByText('Post · Internal review',{exact:true}).waitFor();
+  await batchCard('Second batch post').getByText('Post · Internal review',{exact:true}).waitFor();
+  await sm.getByRole('button',{name:'Prepare client proof',exact:true}).click();
+  assert.equal(await batchCard('First batch post').isDisabled(),true);
+  await sm.getByRole('button',{name:'Reel: December showcase',exact:true}).click();
+  const [clientDownload]=await Promise.all([page.waitForEvent('download'),
+    selection.getByRole('button',{name:'Download client proof',exact:true}).click()]);
+  const clientPdfPath='/tmp/bingeberry-client-proof.pdf';
+  await clientDownload.saveAs(clientPdfPath);
+  const clientPdf=await readFile(clientPdfPath,'latin1');
+  assert.match(clientPdf,/BINGEBERRY \/ CLIENT REVIEW/);
+  assert.equal((clientPdf.match(/\/Type \/Page\b/g)||[]).length,2);
+  assert.match(clientPdf,/December showcase/);
+  assert.doesNotMatch(clientPdf,/Product carousel|First batch post|Open file in Google Drive/);
+  assert.match(await sm.getByLabel('WhatsApp message').inputValue(),/attached PDF/);
+  await sm.getByRole('button',{name:'Reel: December showcase',exact:true}).getByText('Reel · Ready to send',{exact:true}).waitFor();
+  console.log('PASS Studio week: rough drafts without assets, atomic batch request UI, and selected client proofs without Drive links or automatic sending');
 
   await page.evaluate(()=>showPage('tasks',{taskView:'calendar'}));
   await work.getByLabel('Calendar brand').selectOption('brand');
@@ -1040,6 +1191,28 @@ try {
   await taskForm.getByRole('button',{name:'Save Task',exact:true}).click();
   await work.getByRole('button',{name:'Task: Partner follow-up',exact:true}).waitFor();
   console.log('PASS meeting and task invitations: saved contact picker, required time, reminder choice and reusable client email');
+  await page.evaluate(()=>window.__mobileQA.seedOverview());
+  const overview=page.locator('#page-dashboard');
+  const overviewFilters=overview.getByRole('group',{name:'Overview task filters'});
+  const overviewList=overview.getByRole('table',{name:'Overview tasks'});
+  const visibleOverviewTasks=()=>overviewList.locator('[data-task-id]').evaluateAll(rows=>rows.map(row=>row.dataset.taskId));
+  await overviewFilters.getByRole('button',{name:'Overdue 1',exact:true}).waitFor();
+  assert.deepEqual(await visibleOverviewTasks(),['overview-late']);
+  assert.equal(await overview.getByRole('table').count(),1);
+  await overviewFilters.getByRole('button',{name:'Due this week 1',exact:true}).click();
+  assert.deepEqual(await visibleOverviewTasks(),['overview-current']);
+  await overviewFilters.getByRole('button',{name:'All active 3',exact:true}).click();
+  assert.deepEqual(await visibleOverviewTasks(),['overview-late','overview-current','overview-later']);
+  await page.setViewportSize({width:390,height:844});
+  await noOverflow('Overview filters on mobile');
+  await overviewFilters.getByRole('button',{name:'Overdue 1',exact:true}).click();
+  await overviewList.getByRole('button',{name:'Late delivery',exact:true}).click();
+  await page.getByRole('button',{name:'Close task details'}).click();
+  await overviewList.getByRole('checkbox',{name:'Complete Late delivery',exact:true}).click();
+  await overviewFilters.getByRole('button',{name:'Overdue 0',exact:true}).waitFor();
+  await overviewList.getByText('No overdue tasks.',{exact:true}).waitFor();
+  assert.equal(await overview.getByRole('region',{name:"Today's progress"}).isVisible(),true);
+  console.log('PASS Overview: one task list, counted scopes, mobile layout, and live updates after completion');
   assert.deepEqual(errors,[],'Browser JavaScript errors');
   console.log('PASS mobile layout suite (local fixtures; no live backend requests)');
 } finally {
