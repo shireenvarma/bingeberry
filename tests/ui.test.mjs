@@ -17,7 +17,8 @@ import { createPlanner } from '../features/planner/controller.js';
 import { createPlannerRepository } from '../features/planner/repository.js';
 import { createDeliverableDrawer } from '../features/studio/deliverable-drawer.js';
 import { BRIEF_FEED_ORDER, FEED_FORMATS } from '../features/studio/model.js';
-import { assignedWork } from '../features/planner/assigned-work.js';
+import { createReminderList } from '../features/planner/reminders.js';
+import { mountTaskPicker, renderTaskColors } from '../features/tasks/task-form.js';
 import { calendarColor } from '../features/planner/calendar-options.js';
 import { addSavedGuest, getWorkGuests, guestFields, hasGuests, parseGuestEmails, readGuestFields, showGuestContacts } from '../features/planner/guest-invitations.js';
 import { matchesTaskView, overviewTaskGroups, TASK_VIEWS } from '../navigation/task-views.js';
@@ -38,7 +39,7 @@ function app(authClient = null) {
   BINGEBERRY_CONFIG:authClient ? {supabaseUrl:'https://example.supabase.co',supabaseAnonKey:'test'} : {},createClient:()=>authClient,
   taskBriefContent,escapeTaskText,renderTaskFilters,attachTaskDragAndDrop,createTaskDetails,renderTaskBoard,BOARD_STATUSES,createMobileNavigation,
   createWorkspaceNavigation,createWorkspaceHistory,createWorkspaceLocation,matchesTaskView,overviewTaskGroups,TASK_VIEWS,createIdeaStation,createIdeaRepository,createStudio,createStudioRepository,bindTheme,createClientFinanceEditor,createPlanner,createPlannerRepository,
-  canReviewLogin,createPeopleDirectory,loadAccountProfiles,removeWorkspaceAccount,createDeliverableDrawer,BRIEF_FEED_ORDER,FEED_FORMATS,assignedWork,calendarColor,
+  canReviewLogin,createPeopleDirectory,loadAccountProfiles,removeWorkspaceAccount,createDeliverableDrawer,BRIEF_FEED_ORDER,FEED_FORMATS,createReminderList,calendarColor,mountTaskPicker,renderTaskColors,
   addSavedGuest,getWorkGuests,guestFields,hasGuests,parseGuestEmails,readGuestFields,showGuestContacts,
   crypto:globalThis.crypto,URL:globalThis.URL,URLSearchParams,Blob,console:{...console,error:()=>{}},structuredClone,
   setTimeout:()=>1,clearTimeout:()=>{},setInterval:()=>1,clearInterval:()=>{},confirm:()=>true};
@@ -261,7 +262,7 @@ test('retired onboarding and sharing URLs do not replace the active Work page',(
 test('external contacts are excluded from task assignees, workload and person filters',()=>{
  const {dom,run,context}=app();
  run(`DB.users.push({id:'external',name:'External Contact',role:'client',clients:['brand'],approved:true});showPage('tasks');openTaskModal();`);
- assert.equal(dom.window.document.querySelector('#t-assigned-list [value="external"]'),null);
+ assert.equal(dom.window.document.querySelector('#t-assigned-list [data-picker-option="external"]'),null);
  assert.equal(dom.window.document.querySelector('#filter-bar [name="assigned"] [value="external"]'),null);
  context.showPage('dashboard');assert.doesNotMatch(dom.window.document.getElementById('team-updates-grid').textContent,/External Contact/);
  dom.window.close();
@@ -303,8 +304,8 @@ test('editing existing work preserves removed assignees until explicitly reassig
  const {dom,run,context}=app();
  run(`DB.users.push({id:'removed',name:'Former designer',role:'team',removedAt:'2026-11-23',approved:false,clients:[]});
  DB.tasks=[{id:'history',name:'Existing work',clientIds:['brand'],assignedIds:['removed'],type:'Personal',status:'todo',priority:'Medium',due:todayStr,sortOrder:1,reminders:[]}];`);
- context.openTaskModal();assert.equal(dom.window.document.querySelector('#t-assigned-list [value="removed"]'),null);
- context.editTask('history');assert.equal(dom.window.document.querySelector('#t-assigned-list [value="removed"]').checked,true);
+ context.openTaskModal();assert.equal(dom.window.document.querySelector('#t-assigned-list [data-picker-option="removed"]'),null);
+ context.editTask('history');assert.equal(dom.window.document.querySelector('#t-assigned-list [data-picker-option="removed"]').getAttribute('aria-pressed'),'true');
  assert.match(dom.window.document.getElementById('t-assigned-list').textContent,/Former designer \(removed\)/);
  dom.window.close();
 });
@@ -614,16 +615,61 @@ test('Table and Board share filters and details while preserving drafts, view an
  dom.window.close();
 });
 
-test('team members cannot use Quick Add but can open normal Add Task',async()=>{
+test('task pickers keep selected chips visible and search beyond the initial result limit',()=>{
+ const {dom,run,context}=app();const doc=dom.window.document;
+ run(`DB.clients.push(...Array.from({length:55},(_,i)=>({id:'brand-'+i,name:'Client '+i,type:'Personal'})),
+  {id:'last',name:'Zest & Co',type:'Personal'});openTaskModal('brand');`);
+ const brands=doc.getElementById('t-client-list');
+ const search=brands.querySelector('input');
+ assert.ok(brands.querySelector('[data-picker-remove="brand"]'));
+ assert.equal(brands.querySelector('details').open,false);
+ assert.equal(brands.querySelectorAll('[data-picker-option]').length,40);
+ assert.equal(brands.querySelector('[data-picker-option="last"]'),null);
+ brands.querySelector('details').open=true;
+ search.value='zest &';search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+ search.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+ assert.ok(brands.querySelector('[aria-label="Remove Zest & Co"]'));
+ assert.equal(JSON.stringify(run('taskBrandPicker.values')),'["brand","last"]');
+ brands.querySelector('[data-picker-remove="brand"]').click();
+ assert.equal(JSON.stringify(run('taskBrandPicker.values')),'["last"]');
+ context.openTaskModal();
+ assert.equal(JSON.stringify(run('taskBrandPicker.values')),'[]');
+ dom.window.close();
+});
+
+test('team members create self-assigned tasks for their own brands without Quick Add or deletion',async()=>{
  const {dom,run,context}=app();
- run(`CURRENT_USER.role='team';renderTasksPage();rpc=()=>{throw Error('Unexpected quick-add request')};`);
- assert.equal(dom.window.document.getElementById('qa-name'),null);
+ const doc=dom.window.document;
+ run(`CURRENT_USER.role='team';DB.clients.push({id:'other',name:'Other brand',type:'Personal'});
+ DB.tasks=[{id:'self-task',name:'Mine',clientIds:['brand'],assignedIds:['user'],type:'Personal',status:'todo',priority:'Medium',due:todayStr,sortOrder:1}];
+ showPage('tasks');rpc=()=>{throw Error('Unexpected quick-add request')};`);
+ assert.equal(doc.getElementById('qa-name'),null);
  assert.equal(context.canCreateTask(),true);
  await context.saveQuickTask();
  context.openTaskModal();
- assert.ok(dom.window.document.getElementById('task-modal').classList.contains('open'));
+ assert.ok(doc.getElementById('task-modal').classList.contains('open'));
+ assert.equal(doc.querySelector('#t-assigned-list details'),null);
+ assert.match(doc.getElementById('t-assigned-list').textContent,/You/);
+ assert.equal(doc.querySelector('#t-client-list [data-picker-option="other"]'),null);
+ assert.equal(doc.querySelector('#main-task-body [title="Delete"]'),null);
+ assert.equal(doc.getElementById('start-task-selection').hidden,true);
+ doc.querySelector('#t-client-list [data-picker-option="brand"]').click();
+ doc.querySelector('#t-color-options [value="rose"]').click();
+ doc.getElementById('t-name').value='Self-assigned task';
+ run(`ensureSession=async()=>({user:{id:'user'}});loadWorkspace=async()=>{};let writes=[];rpc=async(name,args)=>writes.push([name,args]);`);
+ await context.saveTask();
+ const [name,args]=run('writes[0]');
+ assert.equal(name,'save_calendar_task');
+ assert.equal(args.p_color,'rose');
+ assert.equal(args.p_task.assigned_user_id,'user');
+ assert.equal(args.p_task.client_id,'brand');
+ assert.equal(JSON.stringify(args.p_task.assigned_user_ids),'["user"]');
+ await context.deleteTask('self-task');
+ assert.equal(run('writes.length'),1);
+ run('CURRENT_USER.clients=[];openTaskModal();');
+ assert.match(doc.getElementById('t-client-list').textContent,/No brands assigned.*personal task/);
  run("CURRENT_USER.role='manager';renderTasksPage()");
- assert.ok(dom.window.document.getElementById('qa-name'));
+ assert.ok(doc.getElementById('qa-name'));
  dom.window.close();
 });
 

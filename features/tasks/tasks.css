@@ -1,0 +1,55 @@
+.task-picker { min-width:0;display:grid;gap:6px;justify-items:start; }
+.task-picker-chips { display:flex;flex-wrap:wrap;gap:5px;min-width:0;max-width:100%; }
+.task-picker-chips:empty,.task-picker [data-picker-status]:empty,.task-reminder-error:empty { display:none; }
+.task-picker-chip {
+  display:inline-flex;align-items:center;gap:5px;padding:3px 7px;max-width:100%;overflow-wrap:anywhere;
+  color:var(--text);background:var(--s2);border:1px solid var(--border);border-radius:var(--r-sm);font-size:13px;
+}
+.task-picker-chip button { border:0;background:transparent;color:var(--muted);padding:0 3px;cursor:pointer; }
+.task-picker-chip button:hover { color:var(--text); }
+.task-picker-menu,.task-picker-panel { min-width:0;max-width:100%; }
+.task-picker-menu[open] { width:100%; }
+.task-picker-menu summary { list-style:none; }
+.task-picker-menu summary::-webkit-details-marker { display:none; }
+.task-picker-menu summary::before { content:'+';margin-inline-end:5px; }
+.task-picker-menu[open] summary::before { content:'-'; }
+.task-picker-panel { margin-top:6px;padding:7px;background:var(--s1);border:1px solid var(--border);border-radius:var(--r-sm); }
+.task-picker-options { display:grid;max-height:160px;overflow-y:auto;margin-top:4px; }
+.task-picker-options button {
+  text-align:left;border:0;background:transparent;color:var(--text);padding:7px 8px;border-radius:var(--r-sm);
+  cursor:pointer;overflow-wrap:anywhere;
+}
+.task-picker-options button:hover,.task-picker-options button[aria-pressed="true"] { background:var(--s2); }
+.task-picker-options button[aria-pressed="true"]::after { content:'\2713';margin-inline-start:6px;color:var(--green); }
+.task-color-field { padding:0;border:0;min-inline-size:0; }
+.task-color-options { display:flex;gap:6px;flex-wrap:wrap; }
+.task-color-option { position:relative;cursor:pointer; }
+.task-color-option span {
+  display:inline-flex;align-items:center;gap:6px;padding:5px 8px;font-size:12px;
+  background:var(--s1);border:1px solid var(--border);border-radius:var(--r-sm);
+}
+.task-color-option i { background:var(--calendar-accent,var(--blue));width:11px;height:11px;border-radius:50%; }
+.task-color-option input:checked + span { border-color:var(--lime);background:var(--s2);font-weight:600; }
+.task-color-option input:focus-visible + span { outline:2px solid var(--lime);outline-offset:2px; }
+.task-reminder-view { max-width:840px; }
+.task-reminder-heading { display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;margin-bottom:10px; }
+.task-reminder-heading [data-reminder-count] { color:var(--muted);font-variant-numeric:tabular-nums; }
+.task-reminder-list { list-style:none;padding:0;margin:0 0 8px; }
+.task-reminder-row {
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;
+  border-bottom:1px solid var(--border);padding:10px 0;
+}
+.task-reminder-row button { text-align:start;overflow-wrap:anywhere; }
+.task-reminder-row small { color:var(--muted);font-size:12px; }
+.task-reminder-row small strong,.task-reminder-error { color:var(--coral); }
+.task-reminder-row[data-checked] button { text-decoration:line-through;color:var(--muted); }
+.task-reminder-completed { margin-top:9px; }
+.task-reminder-completed summary { padding:9px 0;color:var(--muted);cursor:pointer;font-size:13px; }
+.task-reminder-completed summary span { margin-inline-start:5px; }
+.task-reminder-error { font-size:13px; }
+@media(max-width:640px) {
+  .task-layout-switch button { padding:6px 4px;min-width:0;font-size:12px; }
+  .task-picker-options button { min-height:38px; }
+  .task-reminder-row { grid-template-columns:auto minmax(0,1fr);gap:3px 10px; }
+  .task-reminder-row small { grid-column:2; }
+}

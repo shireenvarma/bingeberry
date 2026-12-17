@@ -19,7 +19,8 @@ import { loadAccountProfiles, removeWorkspaceAccount } from './features/access/r
 import { createClientFinanceEditor } from './features/finance/client-finances.js';
 import { createPlanner } from './features/planner/controller.js';
 import { createPlannerRepository } from './features/planner/repository.js';
-import { assignedWork } from './features/planner/assigned-work.js';
+import { createReminderList } from './features/planner/reminders.js';
+import { mountTaskPicker, renderTaskColors } from './features/tasks/task-form.js';
 import { calendarColor } from './features/planner/calendar-options.js';
 import { addSavedGuest, getWorkGuests, guestFields, hasGuests, parseGuestEmails, readGuestFields, showGuestContacts } from './features/planner/guest-invitations.js';
 import { createDeliverableDrawer } from './features/studio/deliverable-drawer.js';
@@ -150,7 +151,8 @@ let workspaceNavigation = null;
 let clientIdeas = null;
 let studio = null;
 let taskPlanner = null;
-let assignedWorkView = null;
+let reminderView = null;
+let taskBrandPicker, taskAssigneePicker;
 let todayReminderCache = null;
 let deliverableDrawer = null;
 let taskSocialFormat = '';
@@ -271,7 +273,8 @@ function clearInternalWorkspace() {
   clientIdeas?.dispose();clientIdeas=null;
   studio?.dispose();studio=null;
   taskPlanner?.dispose();taskPlanner=null;
-  assignedWorkView?.dispose();assignedWorkView=null;
+  reminderView?.dispose();reminderView=null;
+  taskBrandPicker=null;taskAssigneePicker=null;
   todayReminderCache=null;
   deliverableDrawer?.dispose();deliverableDrawer=null;
   taskSocialFormat='';
@@ -1979,40 +1982,29 @@ function renderTodayProgress(tasks) {
     }}).catch(()=>{});
 }
 
-function renderAssignedCalendarWork(calendar) {
-  const root=byId('assigned-calendar-work');
-  root.hidden=calendar;
-  if(calendar || !supabase)return;
-  if(!assignedWorkView) {
-    if(taskAudience==='mine')root.open=true;
+function renderTaskReminders(show) {
+  const root=byId('task-reminders-view');
+  root.hidden=!show;
+  if(!show||!supabase)return;
+  if(!reminderView) {
     const repo=createPlannerRepository(supabase,ensureSession);
-    const studioRepo=createStudioRepository(supabase,ensureSession);
-    assignedWorkView=assignedWork({
+    reminderView=createReminderList({
       root,getContext:()=>({actor:CURRENT_USER?.id,revision:plannerRevision,today:todayStr,
         brandName:id=>id?getClient(id).name:'Personal'}),
-      load:async actor=>{
-        const [entries,posts]=await Promise.all([repo.list(actor,{mine:true}),studioRepo.plannerEntries(actor,{},false)]);
-        return [...entries,...posts];
-      },
+      load:actor=>repo.list(actor,{kind:'reminder',mine:true}),
       check:repo.setChecked,
-      open:item=>{
-        if(item.content){if(showPage('studio',{clientId:item.clientId,studio:{view:'calendar',day:item.date}}))studio.openContent(item.id);}
-        else {setTaskLayout('calendar');taskPlanner?.openEntry(item);}
-      },
+      open:item=>{setTaskLayout('calendar');taskPlanner?.openEntry(item);},
       onChange:()=>{plannerRevision++;},
     });
   }
-  void assignedWorkView.refresh();
+  void reminderView.refresh();
 }
 
 function setTaskAudience(audience) {
   if(!['mine','all'].includes(audience) || currentPage!=='tasks' || taskAudience===audience)return;
   if(getTaskLayout()==='calendar' && taskPlanner && !taskPlanner.canLeave())return;
   taskAudience=audience;resetTaskSelection();
-  if(audience==='mine'){
-    activeFilters.assigned='All';
-    byId('assigned-calendar-work').open=true;
-  }
+  if(audience==='mine')activeFilters.assigned='All';
   renderTasksPage();renderFilterBar();rememberWorkspaceLocation('push');
 }
 
@@ -2029,11 +2021,13 @@ function getTaskLayout() {
 }
 
 function setTaskLayout(layout) {
-  if (!['table', 'board', 'calendar'].includes(layout)) return;
+  if (!['table', 'board', 'calendar', 'reminders'].includes(layout)) return;
   if (getTaskLayout()==='calendar' && layout!=='calendar' && taskPlanner && !taskPlanner.canLeave())return;
   if (layout !== 'table') resetTaskSelection();
   taskLayout = layout;
-  try { localStorage.setItem(`bb-task-layout-${CURRENT_USER?.id}`, layout); } catch { /* Storage may be unavailable in private browsing. */ }
+  if(layout!=='reminders') {
+    try { localStorage.setItem(`bb-task-layout-${CURRENT_USER?.id}`, layout); } catch { /* Storage may be unavailable in private browsing. */ }
+  }
   renderTasksPage();
 }
 
@@ -2044,19 +2038,24 @@ function renderTasksPage() {
   const draft = [...document.querySelectorAll('#main-task-body [id^="qa-"]')].map((input) => [input.id, input.value]);
   if (quickTaskDraft.ownerId !== CURRENT_USER?.id) quickTaskDraft = { ownerId: CURRENT_USER?.id, fields: [] };
   else if (draft.length) quickTaskDraft.fields = draft;
-  const layout=getTaskLayout(), calendar=layout==='calendar', board=layout==='board';
+  const layout=getTaskLayout(), calendar=layout==='calendar', board=layout==='board', reminders=layout==='reminders';
   byId('tasks-mine').setAttribute('aria-pressed',String(taskAudience==='mine'));
   byId('tasks-everyone').setAttribute('aria-pressed',String(taskAudience==='all'));
-  byId('tasks-repeat-settings').hidden=!canEdit();
-  renderAssignedCalendarWork(calendar);
+  byId('task-audience').hidden=reminders;
+  byId('tasks-repeat-settings').hidden=reminders||!canEdit();
+  renderTaskReminders(reminders);
   byId('task-table-view').hidden = layout!=='table';
   byId('task-calendar').hidden = !calendar;
   byId('task-board').hidden = !board;
   byId('mobile-board-hint').hidden = !board;
-  byId('tasks-add-task').hidden = calendar;
-  byId('task-scope').parentElement.hidden = calendar;
-  for (const id of ['filter-bar','mobile-task-summary','tasks-tools','task-view-note']) byId(id).hidden=calendar;
-  for (const name of ['table','board','calendar']) byId(`task-view-${name}`).setAttribute('aria-pressed',String(layout===name));
+  byId('tasks-add-task').hidden = calendar||reminders;
+  byId('task-scope').parentElement.hidden = calendar||reminders;
+  for (const id of ['filter-bar','mobile-task-summary','tasks-tools','task-view-note']) byId(id).hidden=calendar||reminders;
+  for (const name of ['table','board','calendar','reminders']) byId(`task-view-${name}`).setAttribute('aria-pressed',String(layout===name));
+  if(reminders) {
+    byId('tasks-page-title').textContent='Reminders';
+    return;
+  }
   if(calendar) {
     byId('tasks-page-title').textContent='Tasks calendar';
     taskPlanner ||= buildPlanner(byId('task-calendar'));
@@ -2608,15 +2607,22 @@ function updateClientFormVisibility() {
   if (projectFields) projectFields.style.display = project ? '' : 'none';
 }
 
-function populateTaskModal(selectedClientId = '', {calendarDate} = {}) {
+function populateTaskModal({clientIds=[],assignedIds=[],lockedBrand=false,chosenColor=''}={}) {
   const clients = isAdmin() || CURRENT_USER?.role === 'manager' ? DB.clients : visibleClients();
-  const defaultClientIds = selectedClientId ? [selectedClientId] : calendarDate ? [] : activeFilters.client !== 'All' ? [activeFilters.client] : clients[0] ? [clients[0].id] : [];
-  renderCheckboxList('t-client-list', clients.map((client) => ({ id: client.id, label: client.name })), defaultClientIds);
-  renderCheckboxList('t-assigned-list', internalUsers().map((user) => ({ id: user.id, label: user.name })), calendarDate || CURRENT_USER?.role === 'team' ? [CURRENT_USER.id] : []);
-  if (CURRENT_USER?.role === 'team') {
-    renderCheckboxList('t-assigned-list', internalUsers().map((user) => ({ id: user.id, label: user.name })), [CURRENT_USER.id], true);
-  }
-  byId('t-type').value = getClient(defaultClientIds[0]).type || (calendarDate?'Personal':'Retainer');
+  const team=CURRENT_USER.role==='team';
+  taskBrandPicker=mountTaskPicker(byId('t-client-list'),{
+    label:'Brands',noun:'brands',selected:clientIds,locked:lockedBrand,
+    options:clients.map(client=>({id:client.id,label:client.name})),
+    empty:team?'No brands assigned. You can save a personal task, or ask a workspace admin for brand access.':'No brands yet. Leave this task personal.',
+  });
+  taskAssigneePicker=mountTaskPicker(byId('t-assigned-list'),{
+    label:'Assignees',noun:'people',selected:team?[CURRENT_USER.id]:assignedIds,locked:team,
+    options:team?[{id:CURRENT_USER.id,label:'You'}]:assigneeOptions(assignedIds),
+  });
+  byId('t-self-assignment').hidden=!team;
+  byId('t-status').disabled=team;
+  byId('t-repeat-type').closest('.form-group').hidden=team;
+  renderTaskColors(byId('t-color-options'),chosenColor);
   byId('task-reminders-list').innerHTML = '';
   taskReminderCount = 0;
   addReminderRow();
@@ -2635,7 +2641,7 @@ function setupTaskGuestFields(id) {
   const root=byId('t-guests'),brands=byId('t-client-list'),actor=CURRENT_USER?.id;
   taskGuestSettings=null;
   const syncContacts=()=>{
-    const selected=getCheckedValues('t-client-list');
+    const selected=taskBrandPicker.values;
     const brand=selected.length===1?visibleClients().find(client=>client.id===selected[0]):null;
     showGuestContacts(root.firstElementChild,brand,Boolean(brand&&canManageClient(brand.id)));
   };
@@ -2672,7 +2678,8 @@ function openTaskModal(selectedClientId = '', {calendarDate,socialFormat=''} = {
     showToast('Sign in to create tasks.', 'error');
     return;
   }
-  populateTaskModal(selectedClientId,{calendarDate});
+  const brand=selectedClientId||(!calendarDate&&activeFilters.client!=='All'?activeFilters.client:'');
+  populateTaskModal({clientIds:brand?[brand]:[],assignedIds:calendarDate?[CURRENT_USER.id]:[],lockedBrand:Boolean(socialFormat)});
   byId('edit-task-id').value = '';
   byId('task-modal-title').textContent = 'Add Task';
   byId('t-name').value = '';
@@ -2680,17 +2687,17 @@ function openTaskModal(selectedClientId = '', {calendarDate,socialFormat=''} = {
   byId('t-start').value = '';
   byId('t-due').value = calendarDate || todayStr;
   byId('t-priority').value = 'Medium';
-  byId('t-calendar-color').value = '';
+  byId('t-type').value = taskBrandPicker.values.length ? getClient(taskBrandPicker.values[0]).type || 'Personal' : 'Personal';
   byId('t-slot').value = 'any';
   byId('t-status').value = 'todo';
   byId('t-refs').value = '';
   byId('t-repeat-type').value = 'none';
-  setSocialTaskForm(socialFormat,{lockBrand:true});
+  setSocialTaskForm(socialFormat);
   setupTaskGuestFields();
   openModal('task-modal');
 }
 
-function setSocialTaskForm(format,{lockBrand=false}={}) {
+function setSocialTaskForm(format) {
   taskSocialFormat=Object.hasOwn(FEED_FORMATS,format)?format:'';
   const brief=Boolean(taskSocialFormat);
   const hint=byId('t-social-hint');
@@ -2698,31 +2705,27 @@ function setSocialTaskForm(format,{lockBrand=false}={}) {
   hint.textContent=brief?`${FEED_FORMATS[taskSocialFormat]} brief. Complete it from Work to submit the cover and Drive link.`:'';
   byId('t-repeat-type').disabled=brief;
   byId('t-status').querySelector('[value="done"]').disabled=brief;
-  if(brief && lockBrand)byId('t-client-list').querySelectorAll('input').forEach(input=>{input.disabled=true;});
 }
 
 function editTask(id) {
-  if (!canManageTask(DB.tasks.find((entry) => entry.id === id))) {
+  if (!canEditTaskDetails() || !canManageTask(DB.tasks.find((entry) => entry.id === id))) {
     showToast('You do not have access to edit this task.', 'error');
     return;
   }
   const task = DB.tasks.find((entry) => entry.id === id);
   if (!task) return;
   taskEditVersion = task.updatedAt;
-  populateTaskModal(getPrimaryClientId(task));
+  populateTaskModal({clientIds:getClientIds(task),assignedIds:getAssignedIds(task),chosenColor:task.calendarColor});
   byId('edit-task-id').value = id;
   byId('task-modal-title').textContent = 'Edit Task';
   byId('t-name').value = task.name;
   byId('t-brief').value = task.brief || '';
   byId('t-start').value = task.start || '';
-  renderCheckboxList('t-client-list', (isAdmin() || CURRENT_USER?.role === 'manager' ? DB.clients : visibleClients()).map((client) => ({ id: client.id, label: client.name })), getClientIds(task));
   byId('t-type').value = task.type;
   byId('t-due').value = task.due;
   byId('t-priority').value = task.priority;
-  byId('t-calendar-color').value = task.calendarColor || '';
   byId('t-slot').value = task.slot || 'any';
   byId('t-status').value = task.status;
-  renderCheckboxList('t-assigned-list', assigneeOptions(getAssignedIds(task)), getAssignedIds(task), CURRENT_USER?.role === 'team');
   byId('t-refs').value = task.refs || '';
   byId('t-repeat-type').value = task.repeatType || 'none';
   byId('task-reminders-list').innerHTML = '';
@@ -2771,8 +2774,8 @@ async function saveTask() {
     showToast('Task name is required', 'error');
     return;
   }
-  const clientIds = getCheckedValues('t-client-list');
-  const assignedIds = CURRENT_USER?.role === 'team' ? [CURRENT_USER.id] : getCheckedValues('t-assigned-list');
+  const clientIds = taskBrandPicker.values;
+  const assignedIds = CURRENT_USER?.role === 'team' ? [CURRENT_USER.id] : taskAssigneePicker.values;
   const due = byId('t-due').value;
   if (!due) {
     showToast('Due date is required', 'error');
@@ -2781,6 +2784,9 @@ async function saveTask() {
 
   const id = byId('edit-task-id').value || newTaskId;
   const existingTask=DB.tasks.find(entry=>entry.id===id);
+  if(byId('edit-task-id').value&&(!canEditTaskDetails()||!canManageTask(existingTask))) {
+    showToast('You do not have access to edit this task.','error');return;
+  }
   const socialFormat=existingTask?.socialFormat||taskSocialFormat;
   if(socialFormat && (clientIds.length!==1 || !assignedIds.length)) {
     showToast('Choose one brand and at least one assignee for the social brief.','error');return;
@@ -2795,7 +2801,7 @@ async function saveTask() {
     start: byId('t-start').value,
     due,
     priority: byId('t-priority').value,
-    calendarColor: calendarColor(byId('t-calendar-color').value),
+    calendarColor: calendarColor(byId('t-color-options').querySelector('input:checked')?.value),
     slot: byId('t-slot').value,
     status: byId('t-status').value,
     assigned: assignedIds[0] || '',

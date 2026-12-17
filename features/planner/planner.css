@@ -86,13 +86,7 @@
 .work-invites-contacts{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
 .work-invites-contacts select{min-width:0}
 .task-audience{margin-bottom:14px}
-.assigned-work,.work-today,.planning-history{margin-bottom:16px}
-.assigned-work summary{cursor:pointer;font-weight:600}
-.assigned-work [data-assigned-work-list]{margin-top:10px;font-size:13px}
-.assigned-work-list{list-style:none;padding:0;margin:0 0 8px}
-.assigned-work-list li{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;border-bottom:1px solid var(--border);padding:8px 0}
-.assigned-work-list small{margin-left:auto;color:var(--muted);font-size:11px}
-.assigned-work-list [data-checked] button{text-decoration:line-through;color:var(--muted)}
+.work-today,.planning-history{margin-bottom:16px}
 .work-today{display:grid;gap:6px}
 .work-today small{color:var(--muted)}
 .work-today progress{width:100%;height:8px;accent-color:var(--lime)}

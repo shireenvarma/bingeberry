@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="./task-details.css">
 <link rel="stylesheet" href="./task-board.css">
 <link rel="stylesheet" href="./features/planner/planner.css">
+<link rel="stylesheet" href="./features/tasks/tasks.css">
 <link rel="icon" type="image/png" href="./assets/bingeberry-mark.png">
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=DM+Sans:wght@300;400;500;600&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
@@ -573,14 +574,10 @@ textarea.form-control { resize:vertical;min-height:70px; }
             <button class="btn btn-primary" id="tasks-add-task" onclick="openTaskModal()">+ Add Task</button>
           </div>
         </div>
-        <div class="task-view-switch task-audience" role="group" aria-label="Tasks audience">
+        <div class="task-view-switch task-audience" id="task-audience" role="group" aria-label="Tasks audience">
           <button type="button" id="tasks-mine" aria-pressed="false" onclick="setTaskAudience('mine')">Assigned to me</button>
           <button type="button" id="tasks-everyone" aria-pressed="true" onclick="setTaskAudience('all')">All work</button>
         </div>
-        <details class="card assigned-work" id="assigned-calendar-work" hidden>
-          <summary>My reminders and scheduled work</summary>
-          <div data-assigned-work-list></div>
-        </details>
         <div class="mobile-task-summary" id="mobile-task-summary" style="display:none"><button type="button" id="mobile-filter-toggle" class="btn btn-ghost" aria-expanded="false" aria-controls="filter-bar" onclick="toggleMobileFilters()">Filters</button><span id="mobile-task-count"></span></div>
         <div class="filter-bar" id="filter-bar"></div>
         <div class="task-view-toolbar">
@@ -589,10 +586,11 @@ textarea.form-control { resize:vertical;min-height:70px; }
             <option value="week">This week</option><option value="month">This month</option>
             <option value="overdue">Overdue</option><option value="priority">High priority</option>
           </select></label>
-          <div class="task-view-switch" role="group" aria-label="Task view">
+          <div class="task-view-switch task-layout-switch" role="group" aria-label="Task view">
             <button type="button" id="task-view-table" aria-pressed="true" onclick="setTaskLayout('table')">Table</button>
             <button type="button" id="task-view-board" aria-pressed="false" onclick="setTaskLayout('board')">Board</button>
             <button type="button" id="task-view-calendar" aria-pressed="false" onclick="setTaskLayout('calendar')">Calendar</button>
+            <button type="button" id="task-view-reminders" aria-pressed="false" onclick="setTaskLayout('reminders')">Reminders</button>
           </div>
         </div>
         <div class="table-tools" id="tasks-tools"></div>
@@ -614,6 +612,14 @@ textarea.form-control { resize:vertical;min-height:70px; }
         <div class="task-board" id="task-board" aria-label="Tasks by status" hidden></div>
         <p class="sr-only" id="task-board-message" role="status" aria-live="polite"></p>
         <div id="task-calendar" hidden></div>
+        <section id="task-reminders-view" class="card task-reminder-view" aria-label="My reminders" hidden>
+          <div class="task-reminder-heading">
+            <span>Assigned to you</span>
+            <span data-reminder-count role="status"></span>
+          </div>
+          <p class="task-reminder-error" data-reminder-error role="alert"></p>
+          <div data-reminder-list></div>
+        </section>
       </div>
 
       <!-- ── WEEK ── -->
@@ -781,8 +787,8 @@ textarea.form-control { resize:vertical;min-height:70px; }
         <div class="form-hint">Paste reference or concept links here, separated by commas. They appear in the task detail panel.</div>
       </div>
       <div class="form-group">
-        <label class="form-label">Brands</label>
-        <div id="t-client-list" style="display:grid;grid-template-columns:1fr 1fr;gap:8px"></div>
+        <div class="form-label" id="t-brand-label">Brands</div>
+        <div id="t-client-list" class="task-picker" role="group" aria-labelledby="t-brand-label"></div>
       </div>
       <div class="form-row">
         <div class="form-group">
@@ -808,17 +814,15 @@ textarea.form-control { resize:vertical;min-height:70px; }
           </select>
         </div>
       </div>
-      <div class="form-group">
-        <label class="form-label" for="t-calendar-color">Calendar color</label>
-        <select class="form-control" id="t-calendar-color">
-          <option value="">Use task color</option><option value="sage">Sage</option><option value="sky">Sky</option>
-          <option value="amber">Amber</option><option value="rose">Rose</option><option value="plum">Plum</option><option value="slate">Slate</option>
-        </select>
-      </div>
+      <fieldset class="form-group task-color-field">
+        <legend class="form-label">Calendar color</legend>
+        <div class="task-color-options" id="t-color-options"></div>
+      </fieldset>
       <div class="form-row">
         <div class="form-group">
-          <label class="form-label">Assigned To</label>
-          <div id="t-assigned-list" style="display:grid;grid-template-columns:1fr 1fr;gap:8px"></div>
+          <div class="form-label" id="t-assignee-label">Assigned to</div>
+          <div id="t-assigned-list" class="task-picker" role="group" aria-labelledby="t-assignee-label"></div>
+          <p class="form-hint" id="t-self-assignment" hidden>Team members create tasks for themselves.</p>
         </div>
         <div class="form-group">
           <label class="form-label">Status</label>

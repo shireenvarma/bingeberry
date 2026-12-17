@@ -314,10 +314,16 @@ After Work Planner and Social Deliverables, apply
 `supabase/migrations/20261207_workspace_calendar_refinement.sql`.
 Personal reminder checklist items never send email.
 
-- **Tasks > Assigned to me** replaces My Work. Open **My reminders and
-  scheduled work** to see and check off your reminders or find your other
-  assigned calendar entries. Overview shows progress on today's tasks and your
-  reminders.
+- **Tasks > Assigned to me** filters your task list and calendar. Use the
+  **Reminders** view alongside Table, Board, and Calendar to check off your
+  personal reminders. Completed reminders are collapsed but can be reopened.
+  Meetings, shoots, and events stay in Calendar. Overview still includes
+  today's reminders in progress.
+- **Add Task** has searchable brand and assignee pickers and calendar color
+  swatches. Team members create tasks for themselves, choose only their
+  assigned brands, and cannot delete tasks. Apply
+  `supabase/migrations/20261217_task_brand_scope.sql` before deploying to enforce
+  brand scope for team-created tasks at the database level.
 - Pick a calendar color or leave the default for its type. The holiday layer
   shows [India's 2026–27 central-government holidays](https://www.iirs.gov.in/holidaycalender)
   and selected [UN observances](https://www.un.org/en/observances/list-days-weeks).
